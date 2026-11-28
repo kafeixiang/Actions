@@ -490,9 +490,6 @@ jobs:
             exit 0
           fi
 
-          # 非 NekoBoxForAndroid 项目清理掉 NekoBox 专用签名变量，防止干扰 Gradle Base64 解析
-          unset LOCAL_PROPERTIES KEYSTORE_PASS ALIAS_NAME ALIAS_PASS
-
           # === 专线 2: husi 原厂全平台原生构建 ===
           if [ "${{ env.PROJECT_NAME }}" = "husi" ]; then
             set -eo pipefail
@@ -500,11 +497,20 @@ jobs:
             ARCH="${{ matrix.arch }}"
 
             if [ "$PLAT" = "android" ]; then
+              if [ -n "$LOCAL_PROPERTIES" ]; then
+                printf '%s' "$LOCAL_PROPERTIES" > local.properties
+                echo "✅ 已写入 local.properties"
+              fi
+              # 兼容大小写，防止 Linux 找不到 Release.keystore
+              if [ -f "Release.keystore" ] && [ ! -f "release.keystore" ]; then
+                cp Release.keystore release.keystore
+              fi
+
               make assets
               make libcore_android
               (cd libcore && go mod download)
               make aboutlibraries_go aboutlibraries_android
-              make apk
+              [ "${{ env.BUILD_MODE }}" = "debug" ] && make apk_debug || make apk
               exit 0
             fi
 
@@ -559,6 +565,9 @@ jobs:
             exit 0
           fi
 
+          # 通用动态引擎项目清理签名变量，防止干扰 Gradle Base64 解析
+          unset LOCAL_PROPERTIES KEYSTORE_PASS ALIAS_NAME ALIAS_PASS
+
           # === 通用动态构建引擎 ===
           if [ "$RUNNER_OS" = "Windows" ]; then
             pwsh .\dynamic_run.ps1
@@ -578,23 +587,23 @@ jobs:
           target_dir = "unified_dist"
           os.makedirs(target_dir, exist_ok=True)
 
-          # husi 精准提取原厂构建目录，杜绝误抓字体等资源文件
+          # husi 精准提取原厂构建目录并打印体积，杜绝误抓字体等资源文件
           if project_name == "husi":
               if platform == "android":
                   src_dir = "androidApp/build/outputs/apk"
-                  if os.path.isdir(src_dir):
-                      for root, _, files in os.walk(src_dir):
-                          for f in files:
-                              if f.lower().endswith(".apk"):
-                                  shutil.copy2(os.path.join(root, f), os.path.join(target_dir, f))
-                                  print(f"-> 🎯 [husi] 提取成功: {f}")
+                  valid_exts = (".apk",)
               else:
                   src_dir = "composeApp/build/compose/packages"
-                  if os.path.isdir(src_dir):
-                      for root, _, files in os.walk(src_dir):
-                          for f in files:
-                              shutil.copy2(os.path.join(root, f), os.path.join(target_dir, f))
-                              print(f"-> 🎯 [husi] 提取成功: {f}")
+                  valid_exts = (".exe", ".msi", ".zip", ".dmg", ".pkg", ".deb", ".rpm", ".zst", ".tar.gz", ".appimage", ".flatpak")
+
+              if os.path.isdir(src_dir):
+                  for root, _, files in os.walk(src_dir):
+                      for f in files:
+                          if f.lower().endswith(valid_exts):
+                              full_p = os.path.join(root, f)
+                              size_mb = os.path.getsize(full_p) / (1024 * 1024)
+                              shutil.copy2(full_p, os.path.join(target_dir, f))
+                              print(f"-> 🎯 [husi] 提取成功: {f} ({size_mb:.1f} MB)")
               raise SystemExit(0)
 
           platform_ext_map = {
