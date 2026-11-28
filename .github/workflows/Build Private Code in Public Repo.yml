@@ -214,13 +214,15 @@ jobs:
           MODE="${{ env.BUILD_MODE }}"
           PLAT="${{ env.TARGET_PLATFORM }}"
 
-          # 特定项目原厂 Go / Java 版本锁定
+          # 特定项目原厂 Go / Java 版本解析
           if [ "$PROJECT" = "NekoBoxForAndroid" ]; then
             GO_VER="1.25.x"
             JAVA_VER="21"
           elif [ "$PROJECT" = "Exclave" ]; then
-            GO_VER="1.27.4"
-            JAVA_VER="25"
+            UPSTREAM_GO=$(grep -E '^[[:space:]]*go-version:' .github/workflows/release.yml 2>/dev/null | head -n 1 | sed -E "s/.*go-version:[[:space:]]*['\"]?([^'\"#[:space:]]+).*/\1/")
+            UPSTREAM_JAVA=$(grep -E '^[[:space:]]*java-version:' .github/workflows/release.yml 2>/dev/null | head -n 1 | sed -E "s/.*java-version:[[:space:]]*['\"]?([^'\"#[:space:]]+).*/\1/")
+            GO_VER="${UPSTREAM_GO:-1.27.4}"
+            JAVA_VER="${UPSTREAM_JAVA:-25}"
           fi
 
           echo ">>>> 📡 正在针对 $PROJECT [$PLAT] 进行智能工作流配置查找..."
@@ -578,8 +580,15 @@ jobs:
             set -eo pipefail
             chmod +x run gradlew
 
-            go install golang.org/x/mobile/cmd/gomobile@v0.0.0-20261117202452-47699113848a
-            go install golang.org/x/mobile/cmd/gobind@v0.0.0-20261117202452-47699113848a
+            WF_FILE="${{ env.CHOSEN_WORKFLOW }}"
+            [ -z "$WF_FILE" ] && WF_FILE=".github/workflows/release.yml"
+
+            GOMOBILE_PKG=$(grep -oE 'golang\.org/x/mobile/cmd/gomobile@[^[:space:]"'\'']+' "$WF_FILE" 2>/dev/null | head -n 1 || true)
+            GOBIND_PKG=$(grep -oE 'golang\.org/x/mobile/cmd/gobind@[^[:space:]"'\'']+' "$WF_FILE" 2>/dev/null | head -n 1 || true)
+
+            echo "⚙️ 安装 Go Mobile: ${GOMOBILE_PKG:-golang.org/x/mobile/cmd/gomobile@latest}"
+            go install "${GOMOBILE_PKG:-golang.org/x/mobile/cmd/gomobile@latest}"
+            go install "${GOBIND_PKG:-golang.org/x/mobile/cmd/gobind@latest}"
             export PATH="$HOME/go/bin:$PATH"
 
             ./run lib core
