@@ -54,7 +54,7 @@ on:
           - 'desktop'
 
       target_platform:
-        description: '💻 目标系统 (选择 all 将自动并行触发所有系统编译)'
+        description: '💻 目标系统 (选择 all 将自动并行触发所有系统及原厂架构编译)'
         required: true
         default: 'all'
         type: choice
@@ -64,17 +64,6 @@ on:
           - 'macos'
           - 'windows'
           - 'linux'
-
-      target_arch:
-        description: '🏗️ 目标架构 (选择 all 将自动触发架构依次编译)'
-        required: true
-        default: 'all'
-        type: choice
-        options:
-          - 'all'
-          - 'arm64'
-          - 'amd64'
-          - 'arm'
 
       upload_to_release:
         description: '📦 是否同步上架到公开库的 Release 页面 (默认不上传)'
@@ -89,7 +78,7 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
 
 jobs:
-  # 1. 动态生成平台与 Runner 映射矩阵
+  # 1. 动态生成平台、原厂架构与 Runner 映射矩阵
   setup_matrix:
     runs-on: ubuntu-latest
     outputs:
@@ -101,18 +90,37 @@ jobs:
           MODE="${{ github.event.inputs.build_mode }}"
           PLAT="${{ github.event.inputs.target_platform }}"
 
-          # 纯 Android 项目锁定：不论选 all 还是其他，强制只编译 android，严禁触发桌面端
+          # 纯 Android 项目锁定
           if echo "$REPO" | grep -qE "NekoBoxForAndroid|Exclave|ClashMetaForAndroid|v2rayNG"; then
-            echo "matrix={\"include\":[{\"platform\":\"android\",\"os_runner\":\"ubuntu-24.04\"}]}" >> $GITHUB_OUTPUT
+            echo 'matrix={"include":[{"platform":"android","arch":"all","os_runner":"ubuntu-24.04"}]}' >> $GITHUB_OUTPUT
+            exit 0
+          fi
+
+          # husi 严格按原厂 release.yml 架构矩阵展开（linux 自动双架构，windows amd64，macos arm64）
+          if echo "$REPO" | grep -q "husi"; then
+            case "$PLAT" in
+              "all")
+                echo 'matrix={"include":[{"platform":"android","arch":"all","os_runner":"ubuntu-24.04"},{"platform":"linux","arch":"amd64","os_runner":"ubuntu-24.04"},{"platform":"linux","arch":"arm64","os_runner":"ubuntu-24.04"},{"platform":"windows","arch":"amd64","os_runner":"ubuntu-24.04"},{"platform":"macos","arch":"arm64","os_runner":"macos-latest"}]}' >> $GITHUB_OUTPUT
+                ;;
+              "linux")
+                echo 'matrix={"include":[{"platform":"linux","arch":"amd64","os_runner":"ubuntu-24.04"},{"platform":"linux","arch":"arm64","os_runner":"ubuntu-24.04"}]}' >> $GITHUB_OUTPUT
+                ;;
+              "windows")
+                echo 'matrix={"include":[{"platform":"windows","arch":"amd64","os_runner":"ubuntu-24.04"}]}' >> $GITHUB_OUTPUT
+                ;;
+              "macos")
+                echo 'matrix={"include":[{"platform":"macos","arch":"arm64","os_runner":"macos-latest"}]}' >> $GITHUB_OUTPUT
+                ;;
+              *)
+                echo 'matrix={"include":[{"platform":"android","arch":"all","os_runner":"ubuntu-24.04"}]}' >> $GITHUB_OUTPUT
+                ;;
+            esac
             exit 0
           fi
 
           get_runner() {
             local p="$1"
-            # husi 项目全平台统一在 Linux (ubuntu-24.04) 上交叉编译
-            if echo "$REPO" | grep -q "husi"; then
-              echo "ubuntu-24.04"
-            elif echo "$REPO" | grep -q "v2rayN"; then
+            if echo "$REPO" | grep -q "v2rayN"; then
               echo "windows-latest"
             elif [ "$p" = "windows" ]; then
               echo "windows-latest"
@@ -129,10 +137,10 @@ jobs:
             RUNNER_WINDOWS=$(get_runner "windows")
             RUNNER_LINUX=$(get_runner "linux")
 
-            echo "matrix={\"include\":[{\"platform\":\"android\",\"os_runner\":\"$RUNNER_ANDROID\"},{\"platform\":\"macos\",\"os_runner\":\"$RUNNER_MACOS\"},{\"platform\":\"windows\",\"os_runner\":\"$RUNNER_WINDOWS\"},{\"platform\":\"linux\",\"os_runner\":\"$RUNNER_LINUX\"}]}" >> $GITHUB_OUTPUT
+            echo "matrix={\"include\":[{\"platform\":\"android\",\"arch\":\"all\",\"os_runner\":\"$RUNNER_ANDROID\"},{\"platform\":\"macos\",\"arch\":\"arm64\",\"os_runner\":\"$RUNNER_MACOS\"},{\"platform\":\"windows\",\"arch\":\"amd64\",\"os_runner\":\"$RUNNER_WINDOWS\"},{\"platform\":\"linux\",\"arch\":\"amd64\",\"os_runner\":\"$RUNNER_LINUX\"}]}" >> $GITHUB_OUTPUT
           else
             RUNNER=$(get_runner "$PLAT")
-            echo "matrix={\"include\":[{\"platform\":\"$PLAT\",\"os_runner\":\"$RUNNER\"}]}" >> $GITHUB_OUTPUT
+            echo "matrix={\"include\":[{\"platform\":\"$PLAT\",\"arch\":\"amd64\",\"os_runner\":\"$RUNNER\"}]}" >> $GITHUB_OUTPUT
           fi
 
   # 2. 矩阵化并行编译任务
@@ -152,7 +160,6 @@ jobs:
           REPO="${{ github.event.inputs.repo }}"
           PRESET="${{ github.event.inputs.branch_preset }}"
           CUSTOM="${{ github.event.inputs.custom_branch }}"
-          ARCH="${{ github.event.inputs.target_arch }}"
 
           if [ "$PRESET" = "CUSTOM_INPUT_BOX" ]; then
             BRANCH="$CUSTOM"
@@ -165,19 +172,13 @@ jobs:
             exit 1
           fi
 
-          if [ "$ARCH" = "all" ] || [ -z "$ARCH" ]; then
-            TARGET_ARCH_ENV="amd64"
-          else
-            TARGET_ARCH_ENV="$ARCH"
-          fi
-
           PROJECT_NAME=$(echo "$REPO" | cut -d'/' -f2)
 
           echo "TARGET_REPO=$REPO" >> $GITHUB_ENV
           echo "TARGET_BRANCH=$BRANCH" >> $GITHUB_ENV
           echo "PROJECT_NAME=$PROJECT_NAME" >> $GITHUB_ENV
           echo "TARGET_PLATFORM=${{ matrix.platform }}" >> $GITHUB_ENV
-          echo "TARGET_ARCH_ENV=$TARGET_ARCH_ENV" >> $GITHUB_ENV
+          echo "TARGET_ARCH_ENV=${{ matrix.arch }}" >> $GITHUB_ENV
           echo "BUILD_MODE=${{ github.event.inputs.build_mode }}" >> $GITHUB_ENV
 
       # 2. 检出目标私有仓库
@@ -190,16 +191,17 @@ jobs:
           submodules: recursive
           fetch-depth: 0
 
-      # 3. 补全 Linux 下 CGO 交叉编译 Windows 所需的工具链
+      # 3. 补全 Linux 下 CGO 交叉编译 Windows 所需的工具链（非 husi 项目）
       - name: Install Windows Cross-Compile Toolchain (MinGW-w64)
-        if: runner.os == 'Linux' && (matrix.platform == 'windows' || env.PROJECT_NAME == 'husi')
+        if: runner.os == 'Linux' && matrix.platform == 'windows' && env.PROJECT_NAME != 'husi'
         run: |
           sudo apt-get update
           sudo apt-get install -y mingw-w64 libarchive-tools pkg-config
 
-      # 4. 剧本锁定与环境参数精准路由
+      # 4. 剧本锁定与环境参数精准路由（husi 走原生专线，跳过此步）
       - name: Select Compilation Workflow and Extract Versions
         id: extract_env
+        if: env.PROJECT_NAME != 'husi'
         shell: bash
         run: |
           GO_VER="1.23.x"
@@ -220,39 +222,21 @@ jobs:
 
           echo ">>>> 📡 正在针对 $PROJECT [$PLAT] 进行智能工作流配置查找..."
 
-          # husi 与 FlClash 的 release/build 本身就是全平台多 Job 工作流
-          if [ "$PROJECT" = "husi" ]; then
-            echo ">>>> 📂 当前分支可用工作流列表:"
-            ls -la .github/workflows/ || true
-
-            if [ "$MODE" = "nightly" ] && [ -f ".github/workflows/nightly.yml" ]; then
-              CHOSEN_WF=".github/workflows/nightly.yml"
-            elif [ "$MODE" = "mac" ] && [ -f ".github/workflows/mac.yml" ]; then
-              CHOSEN_WF=".github/workflows/mac.yml"
-            elif [ -f ".github/workflows/release.yml" ]; then
-              CHOSEN_WF=".github/workflows/release.yml"
-            elif [ -f ".github/workflows/build.yml" ]; then
+          case "$PROJECT" in
+            "FlClash")
+              [ -f ".github/workflows/build.yaml" ] && CHOSEN_WF=".github/workflows/build.yaml"
+              [ -f ".github/workflows/build.yml" ] && CHOSEN_WF=".github/workflows/build.yml"
+              ;;
+            "v2rayN"|"v2rayNG")
               CHOSEN_WF=".github/workflows/build.yml"
-            fi
-          fi
-
-          if [ -z "$CHOSEN_WF" ]; then
-            case "$PROJECT" in
-              "FlClash")
-                [ -f ".github/workflows/build.yaml" ] && CHOSEN_WF=".github/workflows/build.yaml"
-                [ -f ".github/workflows/build.yml" ] && CHOSEN_WF=".github/workflows/build.yml"
-                ;;
-              "v2rayN"|"v2rayNG")
-                CHOSEN_WF=".github/workflows/build.yml"
-                ;;
-              "ClashMetaForAndroid")
-                [ "$MODE" = "debug" ] && CHOSEN_WF=".github/workflows/build-debug.yaml" || CHOSEN_WF=".github/workflows/build-release.yaml"
-                ;;
-              "NekoBoxForAndroid")
-                [ -f ".github/workflows/release.yml" ] && CHOSEN_WF=".github/workflows/release.yml"
-                ;;
-            esac
-          fi
+              ;;
+            "ClashMetaForAndroid")
+              [ "$MODE" = "debug" ] && CHOSEN_WF=".github/workflows/build-debug.yaml" || CHOSEN_WF=".github/workflows/build-release.yaml"
+              ;;
+            "NekoBoxForAndroid")
+              [ -f ".github/workflows/release.yml" ] && CHOSEN_WF=".github/workflows/release.yml"
+              ;;
+          esac
 
           if [ -z "$CHOSEN_WF" ] || [ ! -f "$CHOSEN_WF" ]; then
             if [ -d ".github/workflows" ]; then
@@ -294,23 +278,52 @@ jobs:
           git config --global url."https://${{ secrets.PAT_TOKEN }}@github.com/".insteadOf "https://github.com/"
           git submodule update --init --recursive
 
-      # 6. 配置 Zig 环境（husi 交叉编译全平台必需）
+      # ================= [husi 原厂原生环境初始化] =================
+      - name: "[husi] Load Build Versions"
+        if: env.PROJECT_NAME == 'husi'
+        uses: ./.github/actions/load-build-versions
+
+      - name: "[husi] Setup NDK"
+        if: env.PROJECT_NAME == 'husi' && matrix.platform == 'android'
+        uses: ./.github/actions/setup-ndk
+
+      - name: "[husi] Setup JetBrains Runtime"
+        if: env.PROJECT_NAME == 'husi'
+        uses: ./.github/actions/setup-jbr
+
+      - name: "[husi] Setup Go"
+        if: env.PROJECT_NAME == 'husi'
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: "[husi] Setup Zig"
+        if: env.PROJECT_NAME == 'husi' && matrix.platform != 'android'
+        uses: ./.github/actions/setup-zig
+        with:
+          cache-name: desktop-${{ matrix.platform }}-${{ matrix.arch }}
+          cache-hash: ${{ hashFiles('launcher/**') }}
+      # ============================================================
+
+      # 6. 配置 Zig 环境（通用项目）
       - name: Set up Zig Toolchain
-        if: env.HAS_ZIG == 'true' || env.PROJECT_NAME == 'husi'
+        if: env.PROJECT_NAME != 'husi' && env.HAS_ZIG == 'true'
         uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.DYNAMIC_ZIG || '0.13.0' }}
 
-      # 7. 配置 Java 环境
+      # 7. 配置 Java 环境（通用项目）
       - name: Set up Java Runtime
-        if: env.PROJECT_NAME != 'v2rayN'
+        if: env.PROJECT_NAME != 'v2rayN' && env.PROJECT_NAME != 'husi'
         uses: actions/setup-java@v4
         with:
           java-version: ${{ env.DYNAMIC_JAVA }}
           distribution: 'temurin'
 
-      # 8. 配置 Go 环境
+      # 8. 配置 Go 环境（通用项目）
       - name: Set up Go Runtime
+        if: env.PROJECT_NAME != 'husi'
         uses: actions/setup-go@v5
         with:
           go-version: ${{ env.DYNAMIC_GO }}
@@ -323,9 +336,9 @@ jobs:
         with:
           cache-read-only: false
 
-      # 10. 针对 Android 自动补充 SDK 映射
+      # 10. 针对 Android 自动补充 SDK 映射（非 husi 项目）
       - name: Prepare Local Properties
-        if: matrix.platform == 'android'
+        if: matrix.platform == 'android' && env.PROJECT_NAME != 'husi'
         shell: bash
         run: |
           echo "sdk.dir=$ANDROID_HOME" > local.properties
@@ -335,9 +348,9 @@ jobs:
             echo "ANDROID_NDK_HOME=$NDK_PATH" >> $GITHUB_ENV
           fi
 
-      # 11. YAML 步阶解析与智能变量替换引擎 (NekoBoxForAndroid 走原生专线，跳过此步)
+      # 11. YAML 步阶解析与智能变量替换引擎 (NekoBoxForAndroid 与 husi 走原生专线，跳过此步)
       - name: High-Fidelity Translate and Generate Build Script
-        if: env.PROJECT_NAME != 'NekoBoxForAndroid'
+        if: env.PROJECT_NAME != 'NekoBoxForAndroid' && env.PROJECT_NAME != 'husi'
         shell: bash
         run: |
           python3 -m pip install --quiet pyyaml --break-system-packages 2>/dev/null || python3 -m pip install --quiet pyyaml 2>/dev/null || true
@@ -393,15 +406,12 @@ jobs:
               steps = job_val.get("steps", [])
               if not steps or not isinstance(steps, list): continue
 
-              # 1. 识别当前 Job 的标识（Job ID + Name + runs-on）
               job_id_name = f"{job_key} {job_val.get('name', '')}".lower()
               job_runs_on = str(job_val.get("runs-on", "")).lower()
 
-              # 跳过纯发布/汇总/校验类 Job（避免在编译阶段误触发原厂 gh release）
               if any(x in job_id_name for x in ["publish", "upload-release", "create-release", "draft", "changelog", "lint", "test"]):
                   continue
 
-              # 2. Job 级平台隔离：如果 Job 明确标注了某个平台，不匹配当前平台则直接跳过
               has_android = "android" in job_id_name
               has_macos   = any(x in job_id_name for x in ["macos", "darwin", "mac"]) or "macos" in job_runs_on
               has_windows = any(x in job_id_name for x in ["windows", "win"]) or "windows" in job_runs_on
@@ -439,10 +449,10 @@ jobs:
           EOF
 
           if [ "$RUNNER_OS" = "Windows" ]; then
-            echo -e "\$env:GITHUB_ENV = [System.IO.Path]::GetTempFileName()\n\$env:GITHUB_OUTPUT = [System.IO.Path]::GetTempFileName()\n\$env:CGO_ENABLED = '1'\n\$env:GRADLE_OPTS = '-Xmx4g'\n\$env:MATRIX_PLATFORM = '${{ matrix.platform }}'\n\$env:MATRIX_ARCH = '${{ env.TARGET_ARCH_ENV }}'\n\$env:GH_TOKEN = '${{ secrets.PAT_TOKEN }}'\n" > dynamic_run.ps1
+            echo -e "\$ErrorActionPreference = 'Stop'\n\$env:GITHUB_ENV = [System.IO.Path]::GetTempFileName()\n\$env:GITHUB_OUTPUT = [System.IO.Path]::GetTempFileName()\n\$env:CGO_ENABLED = '1'\n\$env:GRADLE_OPTS = '-Xmx4g'\n\$env:MATRIX_PLATFORM = '${{ matrix.platform }}'\n\$env:MATRIX_ARCH = '${{ matrix.arch }}'\n\$env:GH_TOKEN = '${{ secrets.PAT_TOKEN }}'\n" > dynamic_run.ps1
             cat extracted_steps.txt >> dynamic_run.ps1
           else
-            echo -e "#!/bin/bash\nexport GITHUB_ENV=\$(mktemp)\nexport GITHUB_OUTPUT=\$(mktemp)\nexport CGO_ENABLED=1\nexport GRADLE_OPTS=\"-Xmx4g\"\nexport MATRIX_PLATFORM='${{ matrix.platform }}'\nexport MATRIX_ARCH='${{ env.TARGET_ARCH_ENV }}'\nexport GH_TOKEN='${{ secrets.PAT_TOKEN }}'\nexport GITHUB_REF='refs/heads/${{ env.TARGET_BRANCH }}'\nexport TARGET_BRANCH='${{ env.TARGET_BRANCH }}'\n" > dynamic_run.sh
+            echo -e "#!/bin/bash\nset -eo pipefail\nexport GITHUB_ENV=\$(mktemp)\nexport GITHUB_OUTPUT=\$(mktemp)\nexport CGO_ENABLED=1\nexport GRADLE_OPTS=\"-Xmx4g\"\nexport MATRIX_PLATFORM='${{ matrix.platform }}'\nexport MATRIX_ARCH='${{ matrix.arch }}'\nexport GH_TOKEN='${{ secrets.PAT_TOKEN }}'\nexport GITHUB_REF='refs/heads/${{ env.TARGET_BRANCH }}'\nexport TARGET_BRANCH='${{ env.TARGET_BRANCH }}'\n" > dynamic_run.sh
             cat extracted_steps.txt >> dynamic_run.sh
             chmod +x dynamic_run.sh
           fi
@@ -457,8 +467,9 @@ jobs:
           ALIAS_NAME: ${{ secrets.ALIAS_NAME }}
           ALIAS_PASS: ${{ secrets.ALIAS_PASS }}
         run: |
-          echo "🚀 开始执行平台编译: ${{ matrix.platform }} [架构: ${{ env.TARGET_ARCH_ENV }} | Runner Host: $RUNNER_OS]"
+          echo "🚀 开始执行平台编译: ${{ matrix.platform }} [架构: ${{ matrix.arch }} | Runner Host: $RUNNER_OS]"
 
+          # === 专线 1: NekoBoxForAndroid ===
           if [ "${{ env.PROJECT_NAME }}" = "NekoBoxForAndroid" ]; then
             chmod +x run gradlew
             find buildScript libcore -name "*.sh" -exec chmod +x {} + 2>/dev/null || true
@@ -482,6 +493,73 @@ jobs:
           # 非 NekoBoxForAndroid 项目清理掉 NekoBox 专用签名变量，防止干扰 Gradle Base64 解析
           unset LOCAL_PROPERTIES KEYSTORE_PASS ALIAS_NAME ALIAS_PASS
 
+          # === 专线 2: husi 原厂全平台原生构建 ===
+          if [ "${{ env.PROJECT_NAME }}" = "husi" ]; then
+            set -eo pipefail
+            PLAT="${{ matrix.platform }}"
+            ARCH="${{ matrix.arch }}"
+
+            if [ "$PLAT" = "android" ]; then
+              make assets
+              make libcore_android
+              (cd libcore && go mod download)
+              make aboutlibraries_go aboutlibraries_android
+              make apk
+              exit 0
+            fi
+
+            VERSION_NAME=$(grep '^VERSION_NAME=' husi.properties | cut -d'=' -f2 | tr -d '\r')
+            git tag -f "v${VERSION_NAME}"
+
+            if [ "$PLAT" = "windows" ]; then
+              TARGET="windows/amd64"
+              sudo apt-get update && sudo apt-get install -y osslsigncode
+              go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v${NFPM_VERSION}
+              export PATH="$HOME/go/bin:$PATH"
+              export JBR_JMODS="$(./run lib jbr "$TARGET" | tail -n 1)"
+              make assets
+              (cd libcore && go mod download)
+              make aboutlibraries_go aboutlibraries_desktop DESKTOP_TARGET="$TARGET"
+              make desktop_package_windows_jbr DESKTOP_TARGET="$TARGET" WINDOWS_NO_SIGN=1
+
+            elif [ "$PLAT" = "linux" ]; then
+              TARGET="linux/${ARCH}"
+              [ "$ARCH" = "arm64" ] && APPIMAGE_ARCH="aarch64" || APPIMAGE_ARCH="x86_64"
+              APT_PKGS="flatpak zstd"
+              [ "$ARCH" = "arm64" ] && APT_PKGS="$APT_PKGS binutils-aarch64-linux-gnu"
+              sudo apt-get update && sudo apt-get install -y $APT_PKGS
+
+              source release/linux/flatpak/config.sh
+              flatpak remote-add --user --if-not-exists flathub "$FLATPAK_RUNTIME_REPO"
+              flatpak install --user --noninteractive --arch="$APPIMAGE_ARCH" flathub \
+                "$FLATPAK_RUNTIME//$FLATPAK_RUNTIME_VERSION" "$FLATPAK_SDK//$FLATPAK_RUNTIME_VERSION"
+
+              go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v${NFPM_VERSION}
+              tools="$RUNNER_TEMP/appimage"
+              mkdir -p "$tools"
+              curl -sSfL -o "$tools/appimagetool" "https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_VERSION}/appimagetool-x86_64.AppImage"
+              chmod +x "$tools/appimagetool"
+              curl -sSfL -o "$tools/runtime-${APPIMAGE_ARCH}" "https://github.com/AppImage/type2-runtime/releases/download/${APPIMAGE_RUNTIME_VERSION}/runtime-${APPIMAGE_ARCH}"
+              export PATH="$HOME/go/bin:$tools:$PATH"
+              export APPIMAGE_RUNTIME="$tools/runtime-${APPIMAGE_ARCH}"
+
+              export JBR_JMODS="$(./run lib jbr "$TARGET" | tail -n 1)"
+              make assets
+              (cd libcore && go mod download)
+              make aboutlibraries_go aboutlibraries_desktop DESKTOP_TARGET="$TARGET"
+              make desktop_package_linux DESKTOP_TARGET="$TARGET" LINUX_PACKAGE_FORMATS="deb,rpm,pacman,tarball,appimage,flatpak"
+
+            elif [ "$PLAT" = "macos" ]; then
+              TARGET="darwin/arm64"
+              make assets
+              (cd libcore && go mod download)
+              make aboutlibraries_go aboutlibraries_desktop DESKTOP_TARGET="$TARGET"
+              make desktop_package_macos DESKTOP_TARGET="$TARGET"
+            fi
+            exit 0
+          fi
+
+          # === 通用动态构建引擎 ===
           if [ "$RUNNER_OS" = "Windows" ]; then
             pwsh .\dynamic_run.ps1
           else
@@ -492,13 +570,32 @@ jobs:
       - name: Flatten and Clean Output Binaries
         shell: python
         run: |
-          import os, shutil, re
+          import os, shutil
 
           project_name = os.environ.get("PROJECT_NAME", "").lower()
           platform = os.environ.get("TARGET_PLATFORM", "android").lower()
 
           target_dir = "unified_dist"
           os.makedirs(target_dir, exist_ok=True)
+
+          # husi 精准提取原厂构建目录，杜绝误抓字体等资源文件
+          if project_name == "husi":
+              if platform == "android":
+                  src_dir = "androidApp/build/outputs/apk"
+                  if os.path.isdir(src_dir):
+                      for root, _, files in os.walk(src_dir):
+                          for f in files:
+                              if f.lower().endswith(".apk"):
+                                  shutil.copy2(os.path.join(root, f), os.path.join(target_dir, f))
+                                  print(f"-> 🎯 [husi] 提取成功: {f}")
+              else:
+                  src_dir = "composeApp/build/compose/packages"
+                  if os.path.isdir(src_dir):
+                      for root, _, files in os.walk(src_dir):
+                          for f in files:
+                              shutil.copy2(os.path.join(root, f), os.path.join(target_dir, f))
+                              print(f"-> 🎯 [husi] 提取成功: {f}")
+              raise SystemExit(0)
 
           platform_ext_map = {
               "android": (".apk", ".aab", ".aar"),
@@ -508,7 +605,11 @@ jobs:
           }
 
           allowed_exts = platform_ext_map.get(platform, (".apk", ".dmg", ".exe", ".deb", ".zip", ".zst"))
-          ignored_dirs = [".git", ".gradle", "gradle-wrapper", "node_modules", "intermediates", "build-cache", "tmp", "temp"]
+          ignored_dirs = [
+              ".git", ".gradle", "gradle-wrapper", "node_modules",
+              "intermediates", "build-cache", "tmp", "temp",
+              "src", "composeResources", "res", "assets", "fonts"
+          ]
 
           print(f">>>> 🔍 提取平台 [{platform}] 产物，匹配后缀: {allowed_exts}")
 
@@ -536,7 +637,7 @@ jobs:
         run: |
           if [ -d "unified_dist" ] && [ "$(ls -A unified_dist 2>/dev/null)" ]; then
             CLEAN_BRANCH=$(echo "${{ env.TARGET_BRANCH }}" | tr '/' '-')
-            TAG_NAME="${{ env.PROJECT_NAME }}-${CLEAN_BRANCH}-${{ matrix.platform }}-v${{ github.run_number }}"
+            TAG_NAME="${{ env.PROJECT_NAME }}-${CLEAN_BRANCH}-${{ matrix.platform }}-${{ matrix.arch }}-v${{ github.run_number }}"
 
             gh release create "$TAG_NAME" unified_dist/* --repo "${{ github.repository }}" --title "$TAG_NAME" --notes "Automated smart build from private upstream: ${{ env.TARGET_REPO }}" --prerelease 2>/dev/null || gh release upload "$TAG_NAME" unified_dist/* --repo "${{ github.repository }}" --clobber
             echo "🎉 发布完成！"
@@ -546,6 +647,6 @@ jobs:
       - name: Archive Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.PROJECT_NAME }}--${{ env.TARGET_BRANCH }}--${{ matrix.platform }}--Artifacts
+          name: ${{ env.PROJECT_NAME }}--${{ env.TARGET_BRANCH }}--${{ matrix.platform }}-${{ matrix.arch }}--Artifacts
           path: unified_dist
           if-no-files-found: warn
