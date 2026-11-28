@@ -109,7 +109,7 @@ jobs:
 
           get_runner() {
             local p="$1"
-            # 坚定原则：husi 项目不论选哪个系统，全部在 Linux (ubuntu-24.04) 上交叉编译！
+            # husi 项目全平台统一在 Linux (ubuntu-24.04) 上交叉编译
             if echo "$REPO" | grep -q "husi"; then
               echo "ubuntu-24.04"
             elif echo "$REPO" | grep -q "v2rayN"; then
@@ -220,25 +220,19 @@ jobs:
 
           echo ">>>> 📡 正在针对 $PROJECT [$PLAT] 进行智能工作流配置查找..."
 
-          # 针对 husi 项目进行严格的平台与脚本路由隔离
+          # husi 与 FlClash 的 release/build 本身就是全平台多 Job 工作流
           if [ "$PROJECT" = "husi" ]; then
-            if [ "$PLAT" = "macos" ] || [ "$MODE" = "mac" ]; then
-              if [ -f ".github/workflows/mac.yml" ]; then CHOSEN_WF=".github/workflows/mac.yml";
-              elif [ -f ".github/workflows/desktop.yml" ]; then CHOSEN_WF=".github/workflows/desktop.yml";
-              elif [ -f ".github/workflows/release.yml" ]; then CHOSEN_WF=".github/workflows/release.yml";
-              fi
-            elif [ "$PLAT" = "windows" ] || [ "$PLAT" = "linux" ] || [ "$MODE" = "desktop" ]; then
-              if [ -f ".github/workflows/desktop.yml" ]; then CHOSEN_WF=".github/workflows/desktop.yml";
-              elif [ -f ".github/workflows/desktop.yaml" ]; then CHOSEN_WF=".github/workflows/desktop.yaml";
-              elif [ -f ".github/workflows/release.yml" ]; then CHOSEN_WF=".github/workflows/release.yml";
-              elif [ -f ".github/workflows/build.yml" ]; then CHOSEN_WF=".github/workflows/build.yml";
-              fi
-            elif [ "$PLAT" = "android" ]; then
-              if [ "$MODE" = "nightly" ] && [ -f ".github/workflows/nightly.yml" ]; then CHOSEN_WF=".github/workflows/nightly.yml";
-              elif [ -f ".github/workflows/release.yml" ]; then CHOSEN_WF=".github/workflows/release.yml";
-              elif [ -f ".github/workflows/build.yml" ]; then CHOSEN_WF=".github/workflows/build.yml";
-              elif [ -f ".github/workflows/build.yaml" ]; then CHOSEN_WF=".github/workflows/build.yaml";
-              fi
+            echo ">>>> 📂 当前分支可用工作流列表:"
+            ls -la .github/workflows/ || true
+
+            if [ "$MODE" = "nightly" ] && [ -f ".github/workflows/nightly.yml" ]; then
+              CHOSEN_WF=".github/workflows/nightly.yml"
+            elif [ "$MODE" = "mac" ] && [ -f ".github/workflows/mac.yml" ]; then
+              CHOSEN_WF=".github/workflows/mac.yml"
+            elif [ -f ".github/workflows/release.yml" ]; then
+              CHOSEN_WF=".github/workflows/release.yml"
+            elif [ -f ".github/workflows/build.yml" ]; then
+              CHOSEN_WF=".github/workflows/build.yml"
             fi
           fi
 
@@ -373,14 +367,17 @@ jobs:
               if any(x in expr_lower for x in ["arch", "target"]):
                   return target_arch
 
-              if "darwin" in expr_lower or "macosx" in expr_lower or "darwin-sdk" in expr_lower:
+              if any(x in expr_lower for x in ["darwin", "macosx", "darwinsdk"]):
                   return "/home/runner/MacOSX.sdk"
 
               if "sdk.outputs" in expr_lower or "jdk" in expr_lower:
                   return "/home/runner/cross-jdk/include"
 
-              if "token" in expr_lower or "secret" in expr_lower:
+              # 只有明确是 token 才替换成 GH_TOKEN，严禁把签名类 secret 替换成 ghp_xxx
+              if "token" in expr_lower:
                   return "$GH_TOKEN"
+              if "secret" in expr_lower:
+                  return ""
 
               if "ref_name" in expr_lower or "branch" in expr_lower:
                   return "$TARGET_BRANCH"
@@ -396,25 +393,46 @@ jobs:
               steps = job_val.get("steps", [])
               if not steps or not isinstance(steps, list): continue
 
+              # 1. 识别当前 Job 的标识（Job ID + Name + runs-on）
+              job_id_name = f"{job_key} {job_val.get('name', '')}".lower()
+              job_runs_on = str(job_val.get("runs-on", "")).lower()
+
+              # 跳过纯发布/汇总/校验类 Job（避免在编译阶段误触发原厂 gh release）
+              if any(x in job_id_name for x in ["publish", "upload-release", "create-release", "draft", "changelog", "lint", "test"]):
+                  continue
+
+              # 2. Job 级平台隔离：如果 Job 明确标注了某个平台，不匹配当前平台则直接跳过
+              has_android = "android" in job_id_name
+              has_macos   = any(x in job_id_name for x in ["macos", "darwin", "mac"]) or "macos" in job_runs_on
+              has_windows = any(x in job_id_name for x in ["windows", "win"]) or "windows" in job_runs_on
+              has_linux   = "linux" in job_id_name
+
+              if (has_android or has_macos or has_windows or has_linux):
+                  if target_platform == "android" and not has_android: continue
+                  if target_platform == "macos"   and not has_macos:   continue
+                  if target_platform == "windows" and not has_windows: continue
+                  if target_platform == "linux"   and not has_linux:   continue
+
+              print(f">>>> ✅ 命中匹配当前平台 [{target_platform}] 的 Job: {job_key}")
+
               for step in steps:
                   if not isinstance(step, dict): continue
                   run_cmd = step.get("run")
                   if not run_cmd: continue
 
                   step_if = str(step.get("if", "")).lower()
-                  if "matrix.platform == 'macos'" in step_if and target_platform != "macos": continue
-                  if "matrix.platform == 'windows'" in step_if and target_platform != "windows": continue
-                  if "matrix.platform == 'android'" in step_if and target_platform != "android": continue
+                  if "macos" in step_if and target_platform != "macos": continue
+                  if "windows" in step_if and target_platform != "windows": continue
+                  if "linux" in step_if and target_platform != "linux": continue
+                  if "android" in step_if and target_platform != "android": continue
 
                   step_lines = []
-                  lines = run_cmd.splitlines()
-                  for line in lines:
+                  for line in run_cmd.splitlines():
                       line = re.sub(pat, smart_replace, line)
                       step_lines.append(line)
 
                   if step_lines:
-                      step_block = "(\n" + "\n".join(step_lines) + "\n)"
-                      extracted_steps.append(step_block)
+                      extracted_steps.append("(\n" + "\n".join(step_lines) + "\n)")
 
           with open("extracted_steps.txt", "w", encoding="utf-8") as f:
               f.write("\n\n".join(extracted_steps) + "\n")
@@ -461,12 +479,8 @@ jobs:
             exit 0
           fi
 
-          if [ "${{ env.PROJECT_NAME }}" = "husi" ]; then
-            if [ "${{ matrix.platform }}" = "android" ] && [ ! -f "composeApp/libs/libcore.aar" ]; then
-              echo ">>>> 🔧 [husi] 检测到底层 Android libcore.aar 缺失，启动交叉编译..."
-              [ -f "buildScript/lib/core.sh" ] && bash buildScript/lib/core.sh || true
-            fi
-          fi
+          # 非 NekoBoxForAndroid 项目清理掉 NekoBox 专用签名变量，防止干扰 Gradle Base64 解析
+          unset LOCAL_PROPERTIES KEYSTORE_PASS ALIAS_NAME ALIAS_PASS
 
           if [ "$RUNNER_OS" = "Windows" ]; then
             pwsh .\dynamic_run.ps1
