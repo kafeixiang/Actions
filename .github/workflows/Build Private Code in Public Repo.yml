@@ -214,10 +214,13 @@ jobs:
           MODE="${{ env.BUILD_MODE }}"
           PLAT="${{ env.TARGET_PLATFORM }}"
 
-          # NekoBoxForAndroid 原厂要求 Go ^1.25 与 Java 21
+          # 特定项目原厂 Go / Java 版本锁定
           if [ "$PROJECT" = "NekoBoxForAndroid" ]; then
             GO_VER="1.25.x"
             JAVA_VER="21"
+          elif [ "$PROJECT" = "Exclave" ]; then
+            GO_VER="1.27.4"
+            JAVA_VER="25"
           fi
 
           echo ">>>> 📡 正在针对 $PROJECT [$PLAT] 进行智能工作流配置查找..."
@@ -233,7 +236,7 @@ jobs:
             "ClashMetaForAndroid")
               [ "$MODE" = "debug" ] && CHOSEN_WF=".github/workflows/build-debug.yaml" || CHOSEN_WF=".github/workflows/build-release.yaml"
               ;;
-            "NekoBoxForAndroid")
+            "NekoBoxForAndroid"|"Exclave")
               [ -f ".github/workflows/release.yml" ] && CHOSEN_WF=".github/workflows/release.yml"
               ;;
           esac
@@ -261,7 +264,7 @@ jobs:
               echo "HAS_ZIG=true" >> $GITHUB_ENV
               echo "DYNAMIC_ZIG=0.13.0" >> $GITHUB_ENV
             fi
-          elif [ "$PROJECT" != "NekoBoxForAndroid" ]; then
+          elif [ "$PROJECT" != "NekoBoxForAndroid" ] && [ "$PROJECT" != "Exclave" ]; then
             echo "❌ 致命错误：无法定位编译剧本！"
             exit 1
           fi
@@ -348,9 +351,9 @@ jobs:
             echo "ANDROID_NDK_HOME=$NDK_PATH" >> $GITHUB_ENV
           fi
 
-      # 11. YAML 步阶解析与智能变量替换引擎 (NekoBoxForAndroid 与 husi 走原生专线，跳过此步)
+      # 11. YAML 步阶解析与智能变量替换引擎 (NekoBoxForAndroid、husi、Exclave 走原生专线，跳过此步)
       - name: High-Fidelity Translate and Generate Build Script
-        if: env.PROJECT_NAME != 'NekoBoxForAndroid' && env.PROJECT_NAME != 'husi'
+        if: env.PROJECT_NAME != 'NekoBoxForAndroid' && env.PROJECT_NAME != 'husi' && env.PROJECT_NAME != 'Exclave'
         shell: bash
         run: |
           python3 -m pip install --quiet pyyaml --break-system-packages 2>/dev/null || python3 -m pip install --quiet pyyaml 2>/dev/null || true
@@ -566,6 +569,26 @@ jobs:
               (cd libcore && go mod download)
               make aboutlibraries_go aboutlibraries_desktop DESKTOP_TARGET="$TARGET"
               make desktop_package_macos DESKTOP_TARGET="$TARGET"
+            fi
+            exit 0
+          fi
+
+          # === 专线 3: Exclave 原厂原生构建 ===
+          if [ "${{ env.PROJECT_NAME }}" = "Exclave" ]; then
+            set -eo pipefail
+            chmod +x run gradlew
+
+            go install golang.org/x/mobile/cmd/gomobile@v0.0.0-20261117202452-47699113848a
+            go install golang.org/x/mobile/cmd/gobind@v0.0.0-20261117202452-47699113848a
+            export PATH="$HOME/go/bin:$PATH"
+
+            ./run lib core
+            ./gradlew :app:downloadAssets
+
+            if [ "${{ env.BUILD_MODE }}" = "debug" ]; then
+              ./gradlew :app:assembleOssDebug
+            else
+              ./gradlew :app:assembleOssRelease :app:assembleLegacyRelease
             fi
             exit 0
           fi
