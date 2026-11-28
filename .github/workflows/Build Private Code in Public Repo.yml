@@ -505,7 +505,12 @@ jobs:
               if [ -f "Release.keystore" ] && [ ! -f "release.keystore" ]; then
                 cp Release.keystore release.keystore
               fi
+            fi
 
+            # 写完文件后立刻清空环境变量，防止 Gradle 对环境变量做 Base64 解码报错
+            unset LOCAL_PROPERTIES KEYSTORE_PASS ALIAS_NAME ALIAS_PASS
+
+            if [ "$PLAT" = "android" ]; then
               make assets
               make libcore_android
               (cd libcore && go mod download)
