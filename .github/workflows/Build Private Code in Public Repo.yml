@@ -580,6 +580,9 @@ jobs:
             set -eo pipefail
             chmod +x run gradlew
 
+            # 清空 LOCAL_PROPERTIES，避免 Gradle 做 Base64 解码报错；保留另外 3 个签名变量
+            unset LOCAL_PROPERTIES
+
             WF_FILE="${{ env.CHOSEN_WORKFLOW }}"
             [ -z "$WF_FILE" ] && WF_FILE=".github/workflows/release.yml"
 
