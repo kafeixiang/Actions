@@ -76,6 +76,7 @@ permissions:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+  PYTHONUTF8: '1'
 
 jobs:
   # 1. 动态生成平台、原厂架构与 Runner 映射矩阵
