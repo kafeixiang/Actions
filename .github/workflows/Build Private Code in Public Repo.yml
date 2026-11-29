@@ -203,7 +203,7 @@ jobs:
         if: runner.os == 'Linux' && env.PROJECT_NAME == 'FlClash' && matrix.platform == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libayatana-appindicator3-dev
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libsecret-1-dev liblzma-dev libayatana-appindicator3-dev
 
       # 4. 剧本锁定与环境参数全局动态提取（husi 走原生专线，跳过此步）
       - name: Select Compilation Workflow and Extract Versions
@@ -217,6 +217,7 @@ jobs:
           DOTNET_VER="10.0.x"
           FLUTTER_VER=""
           ZIG_VER="latest"
+          NDK_ALIAS=""
           CHOSEN_WF=""
 
           PROJECT="${{ env.PROJECT_NAME }}"
@@ -266,11 +267,12 @@ jobs:
             echo ">>>> 🎯 成功锁定目标脚本: $CHOSEN_WF"
             echo "CHOSEN_WORKFLOW=$CHOSEN_WF" >> $GITHUB_ENV
 
-            # 第一优先级：从原厂工作流提取版本（自动忽略模板表达式）
-            UPSTREAM_GO=$(grep -E '^[[:space:]]*go-version:' "$CHOSEN_WF" 2>/dev/null | grep -v '[$]{{' | head -n 1 | sed -E "s/.*go-version:[[:space:]]*['\"]?([^'\"#[:space:]]+).*/\1/" || true)
-            UPSTREAM_JAVA=$(grep -E '^[[:space:]]*java-version:' "$CHOSEN_WF" 2>/dev/null | grep -v '[$]{{' | head -n 1 | sed -E "s/.*java-version:[[:space:]]*['\"]?([^'\"#[:space:]]+).*/\1/" || true)
-            UPSTREAM_DOTNET=$(grep -E '^[[:space:]]*dotnet-version:' "$CHOSEN_WF" 2>/dev/null | grep -v '[$]{{' | head -n 1 | sed -E "s/.*dotnet-version:[[:space:]]*['\"]?([^'\"#[:space:]]+).*/\1/" || true)
-            UPSTREAM_FLUTTER=$(grep -E '^[[:space:]]*flutter-version:' "$CHOSEN_WF" 2>/dev/null | grep -v '[$]{{' | head -n 1 | sed -E "s/.*flutter-version:[[:space:]]*['\"]?([^'\"#[:space:]]+).*/\1/" || true)
+            # 第一优先级：从原厂工作流步骤或顶层 env 提取版本（自动忽略模板表达式）
+            UPSTREAM_GO=$(grep -E '^[[:space:]]*(go-version|GO_VERSION):' "$CHOSEN_WF" 2>/dev/null | grep -v '[$]{{' | head -n 1 | sed -E "s/.*(go-version|GO_VERSION):[[:space:]]*['\"]?([^'\"#[:space:]]+).*/\2/" || true)
+            UPSTREAM_JAVA=$(grep -E '^[[:space:]]*(java-version|JAVA_VERSION):' "$CHOSEN_WF" 2>/dev/null | grep -v '[$]{{' | head -n 1 | sed -E "s/.*(java-version|JAVA_VERSION):[[:space:]]*['\"]?([^'\"#[:space:]]+).*/\2/" || true)
+            UPSTREAM_DOTNET=$(grep -E '^[[:space:]]*(dotnet-version|DOTNET_VERSION):' "$CHOSEN_WF" 2>/dev/null | grep -v '[$]{{' | head -n 1 | sed -E "s/.*(dotnet-version|DOTNET_VERSION):[[:space:]]*['\"]?([^'\"#[:space:]]+).*/\2/" || true)
+            UPSTREAM_FLUTTER=$(grep -E '^[[:space:]]*(flutter-version|FLUTTER_VERSION):' "$CHOSEN_WF" 2>/dev/null | grep -v '[$]{{' | head -n 1 | sed -E "s/.*(flutter-version|FLUTTER_VERSION):[[:space:]]*['\"]?([^'\"#[:space:]]+).*/\2/" || true)
+            NDK_ALIAS=$(grep -E '^[[:space:]]*NDK_VERSION:' "$CHOSEN_WF" 2>/dev/null | grep -v '[$]{{' | head -n 1 | sed -E "s/.*NDK_VERSION:[[:space:]]*['\"]?([^'\"#[:space:]]+).*/\1/" || true)
 
             if grep -qi "setup-zig" "$CHOSEN_WF" || grep -qi "zig" "$CHOSEN_WF"; then
               echo "HAS_ZIG=true" >> $GITHUB_ENV
@@ -299,12 +301,13 @@ jobs:
           [ -n "$UPSTREAM_FLUTTER" ] && FLUTTER_VER="$UPSTREAM_FLUTTER"
           [ -n "$UPSTREAM_ZIG" ] && ZIG_VER="$UPSTREAM_ZIG"
 
-          echo ">>>> 🔧 解析运行环境: Go=$GO_VER | Java=$JAVA_VER | .NET=$DOTNET_VER | Flutter=${FLUTTER_VER:-stable(latest)} | Zig=$ZIG_VER"
+          echo ">>>> 🔧 解析运行环境: Go=$GO_VER | Java=$JAVA_VER | .NET=$DOTNET_VER | Flutter=${FLUTTER_VER:-stable(latest)} | Zig=$ZIG_VER | NDK=${NDK_ALIAS:-auto}"
           echo "DYNAMIC_GO=$GO_VER" >> $GITHUB_ENV
           echo "DYNAMIC_JAVA=$JAVA_VER" >> $GITHUB_ENV
           echo "DYNAMIC_DOTNET=$DOTNET_VER" >> $GITHUB_ENV
           echo "DYNAMIC_FLUTTER=$FLUTTER_VER" >> $GITHUB_ENV
           echo "DYNAMIC_ZIG=$ZIG_VER" >> $GITHUB_ENV
+          echo "DYNAMIC_NDK_ALIAS=$NDK_ALIAS" >> $GITHUB_ENV
 
       # 5. 递归拉取底层子模块
       - name: Clone Submodules
@@ -380,6 +383,16 @@ jobs:
           flutter-version: ${{ env.DYNAMIC_FLUTTER }}
           cache: true
 
+      # 8.7 配置 FlClash Android 原厂 NDK
+      - name: "[FlClash] Setup NDK"
+        id: flclash_ndk
+        if: env.PROJECT_NAME == 'FlClash' && matrix.platform == 'android'
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: ${{ env.DYNAMIC_NDK_ALIAS || 'r28c' }}
+          add-to-path: true
+          link-to-sdk: true
+
       # 9. 挂载 Gradle 编译缓存
       - name: Setup Gradle Cache for Fast Build
         if: env.PROJECT_NAME != 'v2rayN' && env.PROJECT_NAME != 'FlClash'
@@ -389,7 +402,7 @@ jobs:
 
       # 10. 针对 Android 动态探测 NDK 版本并配置 SDK 映射（不写 ndk.dir 防 Gradle 冲突）
       - name: Prepare Local Properties and Dynamic NDK
-        if: matrix.platform == 'android' && env.PROJECT_NAME != 'husi'
+        if: matrix.platform == 'android' && env.PROJECT_NAME != 'husi' && env.PROJECT_NAME != 'FlClash'
         shell: bash
         run: |
           echo "sdk.dir=$ANDROID_HOME" > local.properties
@@ -424,9 +437,9 @@ jobs:
             echo "ANDROID_NDK_ROOT=$NDK_PATH" >> $GITHUB_ENV
           fi
 
-      # 11. YAML 步阶解析与智能变量替换引擎 (NekoBoxForAndroid、husi、Exclave、v2rayNG、ClashMetaForAndroid 走原生专线，跳过此步)
+      # 11. YAML 步阶解析与智能变量替换引擎 (6 大项目走原生专线，跳过此步)
       - name: High-Fidelity Translate and Generate Build Script
-        if: env.PROJECT_NAME != 'NekoBoxForAndroid' && env.PROJECT_NAME != 'husi' && env.PROJECT_NAME != 'Exclave' && env.PROJECT_NAME != 'v2rayNG' && env.PROJECT_NAME != 'ClashMetaForAndroid'
+        if: env.PROJECT_NAME != 'NekoBoxForAndroid' && env.PROJECT_NAME != 'husi' && env.PROJECT_NAME != 'Exclave' && env.PROJECT_NAME != 'v2rayNG' && env.PROJECT_NAME != 'ClashMetaForAndroid' && env.PROJECT_NAME != 'FlClash'
         shell: bash
         run: |
           python3 -m pip install --quiet pyyaml --break-system-packages 2>/dev/null || python3 -m pip install --quiet pyyaml 2>/dev/null || true
@@ -592,6 +605,11 @@ jobs:
           SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
           SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          KEYSTORE: ${{ secrets.KEYSTORE }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          FLCLASH_NDK_PATH: ${{ steps.flclash_ndk.outputs.ndk-path }}
         run: |
           echo "🚀 开始执行平台编译: ${{ matrix.platform }} [架构: ${{ matrix.arch }} | Runner Host: $RUNNER_OS]"
 
@@ -634,7 +652,7 @@ jobs:
             fi
 
             # 写完文件后立刻清空环境变量，防止 Gradle 对环境变量做 Base64 解码报错
-            unset LOCAL_PROPERTIES KEYSTORE_PASS ALIAS_NAME ALIAS_PASS SIGNING_STORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD
+            unset LOCAL_PROPERTIES KEYSTORE_PASS ALIAS_NAME ALIAS_PASS SIGNING_STORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD KEYSTORE KEY_ALIAS STORE_PASSWORD KEY_PASSWORD
 
             if [ "$PLAT" = "android" ]; then
               make assets
@@ -702,7 +720,7 @@ jobs:
             chmod +x run gradlew
 
             # 清空 LOCAL_PROPERTIES，避免 Gradle 做 Base64 解码报错；保留另外 3 个签名变量
-            unset LOCAL_PROPERTIES
+            unset LOCAL_PROPERTIES KEYSTORE KEY_ALIAS STORE_PASSWORD KEY_PASSWORD
 
             WF_FILE="${{ env.CHOSEN_WORKFLOW }}"
             [ -z "$WF_FILE" ] && WF_FILE=".github/workflows/release.yml"
@@ -729,7 +747,7 @@ jobs:
           # === 专线 4: v2rayNG 原厂原生构建 ===
           if [ "${{ env.PROJECT_NAME }}" = "v2rayNG" ]; then
             set -eo pipefail
-            unset LOCAL_PROPERTIES KEYSTORE_PASS ALIAS_NAME ALIAS_PASS SIGNING_STORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD
+            unset LOCAL_PROPERTIES KEYSTORE_PASS ALIAS_NAME ALIAS_PASS SIGNING_STORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD KEYSTORE KEY_ALIAS STORE_PASSWORD KEY_PASSWORD
 
             # 1. 编译 libhevtun 并复制到 app/libs
             bash compile-hevtun.sh
@@ -786,7 +804,7 @@ jobs:
                 echo "key.password=$SIGNING_KEY_PASSWORD"
               } > signing.properties
             fi
-            unset LOCAL_PROPERTIES KEYSTORE_PASS ALIAS_NAME ALIAS_PASS SIGNING_STORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD
+            unset LOCAL_PROPERTIES KEYSTORE_PASS ALIAS_NAME ALIAS_PASS SIGNING_STORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD KEYSTORE KEY_ALIAS STORE_PASSWORD KEY_PASSWORD
 
             # 4. 编译 APK
             chmod +x gradlew
@@ -798,8 +816,57 @@ jobs:
             exit 0
           fi
 
+          # === 专线 6: FlClash 原厂全平台原生构建 ===
+          if [ "${{ env.PROJECT_NAME }}" = "FlClash" ]; then
+            set -eo pipefail
+            PLAT="${{ matrix.platform }}"
+            ARCH="${{ matrix.arch }}"
+
+            # 1. Android 静默签名配置
+            if [ "$PLAT" = "android" ]; then
+              if [ -n "$KEYSTORE" ]; then
+                printf '%s' "$KEYSTORE" | base64 --decode > android/app/keystore.jks
+                {
+                  echo "keyAlias=$KEY_ALIAS"
+                  echo "storePassword=$STORE_PASSWORD"
+                  echo "keyPassword=$KEY_PASSWORD"
+                } >> android/local.properties
+                echo "✅ 已写入 FlClash Android 签名配置"
+              fi
+              if [ -n "$FLCLASH_NDK_PATH" ]; then
+                export ANDROID_NDK_HOME="$FLCLASH_NDK_PATH"
+              fi
+            fi
+
+            # 立刻清空所有签名环境变量
+            unset LOCAL_PROPERTIES KEYSTORE_PASS ALIAS_NAME ALIAS_PASS SIGNING_STORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD KEYSTORE KEY_ALIAS STORE_PASSWORD KEY_PASSWORD
+
+            # 2. Windows / macOS 平台适配
+            if [ "$RUNNER_OS" = "Windows" ]; then
+              git config --global core.longpaths true
+            fi
+            if [ "$PLAT" = "macos" ] && [ "$ARCH" = "arm64" ]; then
+              export FLUTTER_MACOS_ARM64_ONLY=true
+            fi
+
+            # 3. 拉取内置 CA 证书（优先使用原厂工作流指定的 CA_BUNDLE，找不到则拉取最新 cacert.pem）
+            CA_DEST="core/Clash.Meta/component/ca/ca-certificates.crt"
+            if [ -d "$(dirname "$CA_DEST")" ]; then
+              CA_BUNDLE=$(grep -E '^[[:space:]]*CA_BUNDLE:' "${{ env.CHOSEN_WORKFLOW }}" 2>/dev/null | head -n 1 | awk '{print $2}' | tr -d "'\"\r" || true)
+              CA_URL="https://curl.se/ca/${CA_BUNDLE:-cacert.pem}"
+              echo "⚙️ 拉取 CA 证书: $CA_URL"
+              curl -fsSL --retry 3 -o "$CA_DEST" "$CA_URL"
+            fi
+
+            # 4. 获取 Flutter 依赖并调用原厂打包脚本
+            flutter --version
+            flutter pub get
+            dart tool/package.dart "$PLAT" -v
+            exit 0
+          fi
+
           # 通用动态引擎项目清理签名变量，防止干扰 Gradle Base64 解析
-          unset LOCAL_PROPERTIES KEYSTORE_PASS ALIAS_NAME ALIAS_PASS SIGNING_STORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD
+          unset LOCAL_PROPERTIES KEYSTORE_PASS ALIAS_NAME ALIAS_PASS SIGNING_STORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD KEYSTORE KEY_ALIAS STORE_PASSWORD KEY_PASSWORD
 
           # === 通用动态构建引擎 ===
           if [ "$RUNNER_OS" = "Windows" ]; then
@@ -837,6 +904,20 @@ jobs:
                               size_mb = os.path.getsize(full_p) / (1024 * 1024)
                               shutil.copy2(full_p, os.path.join(target_dir, f))
                               print(f"-> 🎯 [husi] 提取成功: {f} ({size_mb:.1f} MB)")
+              raise SystemExit(0)
+
+          # FlClash 精准提取 ./dist 目录产物
+          if project_name == "flclash":
+              src_dir = "dist"
+              valid_exts = (".apk", ".aab", ".exe", ".msi", ".zip", ".dmg", ".pkg", ".deb", ".rpm", ".zst", ".tar.gz", ".appimage")
+              if os.path.isdir(src_dir):
+                  for root, _, files in os.walk(src_dir):
+                      for f in files:
+                          if f.lower().endswith(valid_exts):
+                              full_p = os.path.join(root, f)
+                              size_mb = os.path.getsize(full_p) / (1024 * 1024)
+                              shutil.copy2(full_p, os.path.join(target_dir, f))
+                              print(f"-> 🎯 [FlClash] 提取成功: {f} ({size_mb:.1f} MB)")
               raise SystemExit(0)
 
           platform_ext_map = {
