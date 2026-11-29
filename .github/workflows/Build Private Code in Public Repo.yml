@@ -387,9 +387,9 @@ jobs:
             echo "ANDROID_NDK_ROOT=$NDK_PATH" >> $GITHUB_ENV
           fi
 
-      # 11. YAML 步阶解析与智能变量替换引擎 (NekoBoxForAndroid、husi、Exclave、v2rayNG 走原生专线，跳过此步)
+      # 11. YAML 步阶解析与智能变量替换引擎 (NekoBoxForAndroid、husi、Exclave、v2rayNG、ClashMetaForAndroid 走原生专线，跳过此步)
       - name: High-Fidelity Translate and Generate Build Script
-        if: env.PROJECT_NAME != 'NekoBoxForAndroid' && env.PROJECT_NAME != 'husi' && env.PROJECT_NAME != 'Exclave' && env.PROJECT_NAME != 'v2rayNG'
+        if: env.PROJECT_NAME != 'NekoBoxForAndroid' && env.PROJECT_NAME != 'husi' && env.PROJECT_NAME != 'Exclave' && env.PROJECT_NAME != 'v2rayNG' && env.PROJECT_NAME != 'ClashMetaForAndroid'
         shell: bash
         run: |
           python3 -m pip install --quiet pyyaml --break-system-packages 2>/dev/null || python3 -m pip install --quiet pyyaml 2>/dev/null || true
@@ -552,6 +552,9 @@ jobs:
           KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
           ALIAS_NAME: ${{ secrets.ALIAS_NAME }}
           ALIAS_PASS: ${{ secrets.ALIAS_PASS }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
           echo "🚀 开始执行平台编译: ${{ matrix.platform }} [架构: ${{ matrix.arch }} | Runner Host: $RUNNER_OS]"
 
@@ -594,7 +597,7 @@ jobs:
             fi
 
             # 写完文件后立刻清空环境变量，防止 Gradle 对环境变量做 Base64 解码报错
-            unset LOCAL_PROPERTIES KEYSTORE_PASS ALIAS_NAME ALIAS_PASS
+            unset LOCAL_PROPERTIES KEYSTORE_PASS ALIAS_NAME ALIAS_PASS SIGNING_STORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD
 
             if [ "$PLAT" = "android" ]; then
               make assets
@@ -689,7 +692,7 @@ jobs:
           # === 专线 4: v2rayNG 原厂原生构建 ===
           if [ "${{ env.PROJECT_NAME }}" = "v2rayNG" ]; then
             set -eo pipefail
-            unset LOCAL_PROPERTIES KEYSTORE_PASS ALIAS_NAME ALIAS_PASS
+            unset LOCAL_PROPERTIES KEYSTORE_PASS ALIAS_NAME ALIAS_PASS SIGNING_STORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD
 
             # 1. 编译 libhevtun 并复制到 app/libs
             bash compile-hevtun.sh
@@ -717,8 +720,49 @@ jobs:
             exit 0
           fi
 
+          # === 专线 5: ClashMetaForAndroid 原厂原生构建 ===
+          if [ "${{ env.PROJECT_NAME }}" = "ClashMetaForAndroid" ]; then
+            set -eo pipefail
+
+            # 1. 给 Go 源码打原厂补丁
+            if [ -d ".github/patch" ]; then
+              (
+                cd "$(go env GOROOT)"
+                for p in "$GITHUB_WORKSPACE"/.github/patch/*.patch; do
+                  [ -f "$p" ] && patch --verbose -N -p 1 < "$p" || true
+                done
+              )
+            fi
+
+            # 2. 更新内置 CA 证书
+            sudo apt-get update && sudo apt-get install -y ca-certificates
+            sudo update-ca-certificates
+            if [ -d "core/src/foss/golang/clash/component/ca" ]; then
+              cp -f /etc/ssl/certs/ca-certificates.crt core/src/foss/golang/clash/component/ca/ca-certificates.crt
+            fi
+
+            # 3. 写入 signing.properties（不 cat 打印，防公开库泄漏）
+            if [ -n "$SIGNING_STORE_PASSWORD" ]; then
+              {
+                echo "keystore.password=$SIGNING_STORE_PASSWORD"
+                echo "key.alias=$SIGNING_KEY_ALIAS"
+                echo "key.password=$SIGNING_KEY_PASSWORD"
+              } > signing.properties
+            fi
+            unset LOCAL_PROPERTIES KEYSTORE_PASS ALIAS_NAME ALIAS_PASS SIGNING_STORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD
+
+            # 4. 编译 APK
+            chmod +x gradlew
+            if [ "${{ env.BUILD_MODE }}" = "debug" ]; then
+              ./gradlew --no-daemon app:assembleMetaDebug
+            else
+              ./gradlew --no-daemon app:assembleMetaRelease
+            fi
+            exit 0
+          fi
+
           # 通用动态引擎项目清理签名变量，防止干扰 Gradle Base64 解析
-          unset LOCAL_PROPERTIES KEYSTORE_PASS ALIAS_NAME ALIAS_PASS
+          unset LOCAL_PROPERTIES KEYSTORE_PASS ALIAS_NAME ALIAS_PASS SIGNING_STORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD
 
           # === 通用动态构建引擎 ===
           if [ "$RUNNER_OS" = "Windows" ]; then
