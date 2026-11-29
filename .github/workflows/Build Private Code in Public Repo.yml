@@ -885,38 +885,49 @@ jobs:
             echo "🎉 发布完成！"
           fi
 
-      # 15. Artifacts 按文件独立归档（每个产物单独打包上传，方便按需下载）
-      - name: Archive Artifacts Individually
+      # 15. Artifacts 按文件独立归档（通过官方 github-script 插件获取上传令牌）
+      - name: Prepare Artifact Uploader
         if: always()
         shell: bash
         run: |
-          if [ ! -d "unified_dist" ] || [ -z "$(ls -A unified_dist 2>/dev/null)" ]; then
-            echo "⚠️ unified_dist 为空，跳过归档。"
-            exit 0
+          if [ -d "unified_dist" ] && [ -n "$(ls -A unified_dist 2>/dev/null)" ]; then
+            UPLOADER_DIR="$RUNNER_TEMP/artifact-uploader"
+            mkdir -p "$UPLOADER_DIR"
+            npm --prefix "$UPLOADER_DIR" install --no-save --silent @actions/artifact
           fi
 
-          # 在临时目录安装官方上传 SDK（不污染源码目录）
-          UPLOADER_DIR="$RUNNER_TEMP/artifact-uploader"
-          mkdir -p "$UPLOADER_DIR"
-          npm --prefix "$UPLOADER_DIR" install --no-save --silent @actions/artifact
+      - name: Archive Artifacts Individually
+        if: always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('node:fs');
+            const path = require('node:path');
+            const { pathToFileURL } = require('node:url');
 
-          cat << 'EOF' > "$UPLOADER_DIR/upload.mjs"
-          import fs from 'node:fs';
-          import path from 'node:path';
-          import { DefaultArtifactClient } from '@actions/artifact';
+            const distDir = path.resolve('unified_dist');
+            if (!fs.existsSync(distDir)) {
+              console.log('⚠️ unified_dist 不存在，跳过归档。');
+              return;
+            }
+            const files = fs.readdirSync(distDir).filter(f => fs.statSync(path.join(distDir, f)).isFile());
+            if (files.length === 0) {
+              console.log('⚠️ unified_dist 为空，跳过归档。');
+              return;
+            }
 
-          const client = new DefaultArtifactClient();
-          const distDir = path.resolve('unified_dist');
-          const files = fs.readdirSync(distDir).filter(f => fs.statSync(path.join(distDir, f)).isFile());
+            const pkgDir = path.join(process.env.RUNNER_TEMP, 'artifact-uploader', 'node_modules', '@actions', 'artifact');
+            const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8'));
+            const exp = pkg.exports && pkg.exports['.'];
+            const entry = (typeof exp === 'string' ? exp : (exp && (exp.import || exp.default))) || pkg.main || 'lib/artifact.js';
+            const { DefaultArtifactClient } = await import(pathToFileURL(path.join(pkgDir, entry)).href);
 
-          for (const file of files) {
-            const filePath = path.join(distDir, file);
-            const safeName = file.replace(/["<>|*?:\\/]/g, '_');
-            const sizeMB = (fs.statSync(filePath).size / (1024 * 1024)).toFixed(1);
-            console.log(`📦 正在独立上传: ${safeName} (${sizeMB} MB)`);
-            await client.uploadArtifact(safeName, [filePath], distDir);
-          }
-          console.log(`✅ 全部 ${files.length} 个文件已独立上传完成！`);
-          EOF
-
-          node "$UPLOADER_DIR/upload.mjs"
+            const client = new DefaultArtifactClient();
+            for (const file of files) {
+              const filePath = path.join(distDir, file);
+              const safeName = file.replace(/["<>|*?:\\/]/g, '_');
+              const sizeMB = (fs.statSync(filePath).size / (1024 * 1024)).toFixed(1);
+              console.log(`📦 正在独立上传: ${safeName} (${sizeMB} MB)`);
+              await client.uploadArtifact(safeName, [filePath], distDir);
+            }
+            console.log(`✅ 全部 ${files.length} 个文件已独立上传完成！`);
