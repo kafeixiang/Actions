@@ -267,11 +267,11 @@ jobs:
             echo ">>>> 🎯 成功锁定目标脚本: $CHOSEN_WF"
             echo "CHOSEN_WORKFLOW=$CHOSEN_WF" >> $GITHUB_ENV
 
-            # 全局自动提取原厂工作流里的 Go / Java / .NET / Flutter 版本（忽略 ${{ ... }} 表达式）
-            UPSTREAM_GO=$(grep -E '^[[:space:]]*go-version:' "$CHOSEN_WF" 2>/dev/null | grep -v '\${{' | head -n 1 | sed -E "s/.*go-version:[[:space:]]*['\"]?([^'\"#[:space:]]+).*/\1/" || true)
-            UPSTREAM_JAVA=$(grep -E '^[[:space:]]*java-version:' "$CHOSEN_WF" 2>/dev/null | grep -v '\${{' | head -n 1 | sed -E "s/.*java-version:[[:space:]]*['\"]?([^'\"#[:space:]]+).*/\1/" || true)
-            UPSTREAM_DOTNET=$(grep -E '^[[:space:]]*dotnet-version:' "$CHOSEN_WF" 2>/dev/null | grep -v '\${{' | head -n 1 | sed -E "s/.*dotnet-version:[[:space:]]*['\"]?([^'\"#[:space:]]+).*/\1/" || true)
-            UPSTREAM_FLUTTER=$(grep -E '^[[:space:]]*flutter-version:' "$CHOSEN_WF" 2>/dev/null | grep -v '\${{' | head -n 1 | sed -E "s/.*flutter-version:[[:space:]]*['\"]?([^'\"#[:space:]]+).*/\1/" || true)
+            # 全局自动提取原厂工作流里的 Go / Java / .NET / Flutter 版本（忽略模板表达式）
+            UPSTREAM_GO=$(grep -E '^[[:space:]]*go-version:' "$CHOSEN_WF" 2>/dev/null | grep -v '[$]{{' | head -n 1 | sed -E "s/.*go-version:[[:space:]]*['\"]?([^'\"#[:space:]]+).*/\1/" || true)
+            UPSTREAM_JAVA=$(grep -E '^[[:space:]]*java-version:' "$CHOSEN_WF" 2>/dev/null | grep -v '[$]{{' | head -n 1 | sed -E "s/.*java-version:[[:space:]]*['\"]?([^'\"#[:space:]]+).*/\1/" || true)
+            UPSTREAM_DOTNET=$(grep -E '^[[:space:]]*dotnet-version:' "$CHOSEN_WF" 2>/dev/null | grep -v '[$]{{' | head -n 1 | sed -E "s/.*dotnet-version:[[:space:]]*['\"]?([^'\"#[:space:]]+).*/\1/" || true)
+            UPSTREAM_FLUTTER=$(grep -E '^[[:space:]]*flutter-version:' "$CHOSEN_WF" 2>/dev/null | grep -v '[$]{{' | head -n 1 | sed -E "s/.*flutter-version:[[:space:]]*['\"]?([^'\"#[:space:]]+).*/\1/" || true)
 
             [ -n "$UPSTREAM_GO" ] && GO_VER="$UPSTREAM_GO"
             [ -n "$UPSTREAM_JAVA" ] && JAVA_VER="$UPSTREAM_JAVA"
