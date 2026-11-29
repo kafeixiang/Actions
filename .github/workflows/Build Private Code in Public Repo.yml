@@ -6,16 +6,23 @@ on:
       repo:
         description: '🚀 选择【目标私有项目】'
         required: true
-        default: 'kafeixiang/husi'
+        default: 'kafeixiang/husi2'
         type: choice
         options:
           - 'kafeixiang/husi'
+          - 'kafeixiang/husi2'
           - 'kafeixiang/Exclave'
+          - 'kafeixiang/Exclave2'
           - 'kafeixiang/ClashMetaForAndroid'
+          - 'kafeixiang/ClashMetaForAndroid2'
           - 'kafeixiang/v2rayNG'
+          - 'kafeixiang/v2rayNG2'
           - 'kafeixiang/NekoBoxForAndroid'
+          - 'kafeixiang/NekoBox'
           - 'kafeixiang/FlClash'
+          - 'kafeixiang/FlClash2'
           - 'kafeixiang/v2rayN'
+          - 'kafeixiang/v2rayNX'
           - 'kafeixiang/sing-box'
           - 'kafeixiang/mihomo'
           - 'kafeixiang/Xray'
@@ -95,13 +102,13 @@ jobs:
           MODE="${{ github.event.inputs.build_mode }}"
           PLAT="${{ github.event.inputs.target_platform }}"
 
-          # 纯 Android 项目锁定
-          if echo "$REPO" | grep -qE "NekoBoxForAndroid|Exclave|ClashMetaForAndroid|v2rayNG"; then
+          # 纯 Android 项目锁定（自动兼容 NekoBox、Exclave2、ClashMetaForAndroid2、v2rayNG2）
+          if echo "$REPO" | grep -qE "NekoBox|Exclave|ClashMetaForAndroid|v2rayNG"; then
             echo 'matrix={"include":[{"platform":"android","arch":"all","os_runner":"ubuntu-24.04"}]}' >> $GITHUB_OUTPUT
             exit 0
           fi
 
-          # v2rayN 纯桌面端项目锁定（不支持 Android，按平台分配对应系统 Runner）
+          # v2rayN / v2rayNX 纯桌面端项目锁定（不支持 Android，按平台分配对应系统 Runner）
           if echo "$REPO" | grep -q "v2rayN"; then
             case "$PLAT" in
               "all")
@@ -120,7 +127,7 @@ jobs:
             exit 0
           fi
 
-          # husi 严格按原厂 release.yml 架构矩阵展开（linux 自动双架构，windows amd64，macos arm64）
+          # husi / husi2 严格按原厂 release.yml 架构矩阵展开（linux 自动双架构，windows amd64，macos arm64）
           if echo "$REPO" | grep -q "husi"; then
             case "$PLAT" in
               "all")
@@ -175,7 +182,7 @@ jobs:
       matrix: ${{ fromJson(needs.setup_matrix.outputs.matrix) }}
 
     steps:
-      # 1. 智能解析分支与参数
+      # 1. 智能解析分支、仓库名与项目类型归一化
       - name: Parse Selection
         id: parse
         shell: bash
@@ -197,9 +204,22 @@ jobs:
 
           PROJECT_NAME=$(echo "$REPO" | cut -d'/' -f2)
 
+          # 私有库别名归一化到统一 APP_TYPE，复用原厂专线
+          case "$PROJECT_NAME" in
+            "husi"|"husi2") APP_TYPE="husi" ;;
+            "Exclave"|"Exclave2") APP_TYPE="Exclave" ;;
+            "NekoBoxForAndroid"|"NekoBox") APP_TYPE="NekoBoxForAndroid" ;;
+            "FlClash"|"FlClash2") APP_TYPE="FlClash" ;;
+            "v2rayNG"|"v2rayNG2") APP_TYPE="v2rayNG" ;;
+            "ClashMetaForAndroid"|"ClashMetaForAndroid2") APP_TYPE="ClashMetaForAndroid" ;;
+            "v2rayN"|"v2rayNX") APP_TYPE="v2rayN" ;;
+            *) APP_TYPE="$PROJECT_NAME" ;;
+          esac
+
           echo "TARGET_REPO=$REPO" >> $GITHUB_ENV
           echo "TARGET_BRANCH=$BRANCH" >> $GITHUB_ENV
           echo "PROJECT_NAME=$PROJECT_NAME" >> $GITHUB_ENV
+          echo "APP_TYPE=$APP_TYPE" >> $GITHUB_ENV
           echo "TARGET_PLATFORM=${{ matrix.platform }}" >> $GITHUB_ENV
           echo "TARGET_ARCH_ENV=${{ matrix.arch }}" >> $GITHUB_ENV
           echo "BUILD_MODE=${{ github.event.inputs.build_mode }}" >> $GITHUB_ENV
@@ -217,14 +237,14 @@ jobs:
 
       # 3. 补全 Linux 下 CGO 交叉编译 Windows 所需的工具链（非 husi 项目）
       - name: Install Windows Cross-Compile Toolchain (MinGW-w64)
-        if: runner.os == 'Linux' && matrix.platform == 'windows' && env.PROJECT_NAME != 'husi'
+        if: runner.os == 'Linux' && matrix.platform == 'windows' && env.APP_TYPE != 'husi'
         run: |
           sudo apt-get update
           sudo apt-get install -y mingw-w64 libarchive-tools pkg-config
 
-      # 3.5 补全 Flutter Linux 桌面端底层编译依赖（针对 FlClash）
+      # 3.5 补全 Flutter Linux 桌面端底层编译依赖（针对 FlClash / FlClash2）
       - name: Install Flutter Linux Desktop Dependencies
-        if: runner.os == 'Linux' && env.PROJECT_NAME == 'FlClash' && matrix.platform == 'linux'
+        if: runner.os == 'Linux' && env.APP_TYPE == 'FlClash' && matrix.platform == 'linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libsecret-1-dev liblzma-dev libayatana-appindicator3-dev
@@ -232,7 +252,7 @@ jobs:
       # 4. 剧本锁定与环境参数全局动态提取（husi 走原生专线，跳过此步）
       - name: Select Compilation Workflow and Extract Versions
         id: extract_env
-        if: env.PROJECT_NAME != 'husi'
+        if: env.APP_TYPE != 'husi'
         shell: bash
         run: |
           # 默认兜底均使用最新稳定版
@@ -244,11 +264,11 @@ jobs:
           NDK_ALIAS=""
           CHOSEN_WF=""
 
-          PROJECT="${{ env.PROJECT_NAME }}"
+          PROJECT="${{ env.APP_TYPE }}"
           MODE="${{ env.BUILD_MODE }}"
           PLAT="${{ env.TARGET_PLATFORM }}"
 
-          echo ">>>> 📡 正在针对 $PROJECT [$PLAT] 进行智能工作流配置查找..."
+          echo ">>>> 📡 正在针对 ${{ env.PROJECT_NAME }} (类型: $PROJECT) [$PLAT] 进行智能工作流配置查找..."
 
           case "$PROJECT" in
             "FlClash")
@@ -335,26 +355,26 @@ jobs:
 
       # ================= [husi 原厂原生环境初始化] =================
       - name: "[husi] Load Build Versions"
-        if: env.PROJECT_NAME == 'husi'
+        if: env.APP_TYPE == 'husi'
         uses: ./.github/actions/load-build-versions
 
       - name: "[husi] Setup NDK"
-        if: env.PROJECT_NAME == 'husi' && matrix.platform == 'android'
+        if: env.APP_TYPE == 'husi' && matrix.platform == 'android'
         uses: ./.github/actions/setup-ndk
 
       - name: "[husi] Setup JetBrains Runtime"
-        if: env.PROJECT_NAME == 'husi'
+        if: env.APP_TYPE == 'husi'
         uses: ./.github/actions/setup-jbr
 
       - name: "[husi] Setup Go"
-        if: env.PROJECT_NAME == 'husi'
+        if: env.APP_TYPE == 'husi'
         uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
 
       - name: "[husi] Setup Zig"
-        if: env.PROJECT_NAME == 'husi' && matrix.platform != 'android'
+        if: env.APP_TYPE == 'husi' && matrix.platform != 'android'
         uses: ./.github/actions/setup-zig
         with:
           cache-name: desktop-${{ matrix.platform }}-${{ matrix.arch }}
@@ -363,14 +383,14 @@ jobs:
 
       # 5. 配置 Zig 环境（通用项目）
       - name: Set up Zig Toolchain
-        if: env.PROJECT_NAME != 'husi' && env.HAS_ZIG == 'true'
+        if: env.APP_TYPE != 'husi' && env.HAS_ZIG == 'true'
         uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.DYNAMIC_ZIG || 'latest' }}
 
       # 6. 配置 Java 环境（跳过纯 Go / .NET / husi 项目）
       - name: Set up Java Runtime
-        if: env.PROJECT_NAME != 'v2rayN' && env.PROJECT_NAME != 'husi' && env.PROJECT_NAME != 'sing-box' && env.PROJECT_NAME != 'mihomo' && env.PROJECT_NAME != 'Xray'
+        if: env.APP_TYPE != 'v2rayN' && env.APP_TYPE != 'husi' && env.APP_TYPE != 'sing-box' && env.APP_TYPE != 'mihomo' && env.APP_TYPE != 'Xray'
         uses: actions/setup-java@v6
         with:
           java-version: ${{ env.DYNAMIC_JAVA }}
@@ -378,23 +398,23 @@ jobs:
 
       # 7. 配置 Go 环境（通用项目）
       - name: Set up Go Runtime
-        if: env.PROJECT_NAME != 'husi' && env.PROJECT_NAME != 'v2rayN'
+        if: env.APP_TYPE != 'husi' && env.APP_TYPE != 'v2rayN'
         uses: actions/setup-go@v7
         with:
           go-version: ${{ env.DYNAMIC_GO }}
           cache: true
           cache-dependency-path: '**/go.sum'
 
-      # 7.5 配置 .NET 桌面端环境（v2rayN）
+      # 7.5 配置 .NET 桌面端环境（v2rayN / v2rayNX）
       - name: Set up .NET SDK
-        if: env.PROJECT_NAME == 'v2rayN'
+        if: env.APP_TYPE == 'v2rayN'
         uses: actions/setup-dotnet@v6
         with:
           dotnet-version: ${{ env.DYNAMIC_DOTNET }}
 
-      # 7.6 配置 Flutter 桌面端/移动端环境（FlClash，未指定版本时自动使用最新 stable）
+      # 7.6 配置 Flutter 桌面端/移动端环境（FlClash / FlClash2，未指定版本时自动使用最新 stable）
       - name: Set up Flutter SDK
-        if: env.PROJECT_NAME == 'FlClash'
+        if: env.APP_TYPE == 'FlClash'
         uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
@@ -404,7 +424,7 @@ jobs:
       # 7.7 配置 FlClash Android 原厂 NDK
       - name: "[FlClash] Setup NDK"
         id: flclash_ndk
-        if: env.PROJECT_NAME == 'FlClash' && matrix.platform == 'android'
+        if: env.APP_TYPE == 'FlClash' && matrix.platform == 'android'
         uses: nttld/setup-ndk@v1
         with:
           ndk-version: ${{ env.DYNAMIC_NDK_ALIAS || 'r28c' }}
@@ -413,14 +433,14 @@ jobs:
 
       # 8. 挂载 Gradle 编译缓存（跳过纯 Go / .NET / Flutter 项目）
       - name: Setup Gradle Cache for Fast Build
-        if: env.PROJECT_NAME != 'v2rayN' && env.PROJECT_NAME != 'FlClash' && env.PROJECT_NAME != 'sing-box' && env.PROJECT_NAME != 'mihomo' && env.PROJECT_NAME != 'Xray'
+        if: env.APP_TYPE != 'v2rayN' && env.APP_TYPE != 'FlClash' && env.APP_TYPE != 'sing-box' && env.APP_TYPE != 'mihomo' && env.APP_TYPE != 'Xray'
         uses: gradle/actions/setup-gradle@v6
         with:
           cache-read-only: false
 
       # 9. 针对 Android 动态探测 NDK 版本并配置 SDK 映射（不写 ndk.dir 防 Gradle 冲突）
       - name: Prepare Local Properties and Dynamic NDK
-        if: matrix.platform == 'android' && env.PROJECT_NAME != 'husi' && env.PROJECT_NAME != 'FlClash'
+        if: matrix.platform == 'android' && env.APP_TYPE != 'husi' && env.APP_TYPE != 'FlClash'
         shell: bash
         run: |
           echo "sdk.dir=$ANDROID_HOME" > local.properties
@@ -457,7 +477,7 @@ jobs:
 
       # 10. YAML 步阶解析与智能变量替换引擎 (7 大项目走原生专线，跳过此步)
       - name: High-Fidelity Translate and Generate Build Script
-        if: env.PROJECT_NAME != 'NekoBoxForAndroid' && env.PROJECT_NAME != 'husi' && env.PROJECT_NAME != 'Exclave' && env.PROJECT_NAME != 'v2rayNG' && env.PROJECT_NAME != 'ClashMetaForAndroid' && env.PROJECT_NAME != 'FlClash' && env.PROJECT_NAME != 'v2rayN'
+        if: env.APP_TYPE != 'NekoBoxForAndroid' && env.APP_TYPE != 'husi' && env.APP_TYPE != 'Exclave' && env.APP_TYPE != 'v2rayNG' && env.APP_TYPE != 'ClashMetaForAndroid' && env.APP_TYPE != 'FlClash' && env.APP_TYPE != 'v2rayN'
         shell: bash
         run: |
           python3 -m pip install --quiet pyyaml --break-system-packages 2>/dev/null || python3 -m pip install --quiet pyyaml 2>/dev/null || true
@@ -629,10 +649,10 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           FLCLASH_NDK_PATH: ${{ steps.flclash_ndk.outputs.ndk-path }}
         run: |
-          echo "🚀 开始执行平台编译: ${{ matrix.platform }} [架构: ${{ matrix.arch }} | Runner Host: $RUNNER_OS]"
+          echo "🚀 开始执行平台编译: ${{ env.PROJECT_NAME }} (专线: ${{ env.APP_TYPE }}) | ${{ matrix.platform }} [架构: ${{ matrix.arch }} | Runner Host: $RUNNER_OS]"
 
-          # === 专线 1: NekoBoxForAndroid ===
-          if [ "${{ env.PROJECT_NAME }}" = "NekoBoxForAndroid" ]; then
+          # === 专线 1: NekoBoxForAndroid / NekoBox ===
+          if [ "${{ env.APP_TYPE }}" = "NekoBoxForAndroid" ]; then
             chmod +x run gradlew
             find buildScript libcore -name "*.sh" -exec chmod +x {} + 2>/dev/null || true
 
@@ -652,8 +672,8 @@ jobs:
             exit 0
           fi
 
-          # === 专线 2: husi 原厂全平台原生构建 ===
-          if [ "${{ env.PROJECT_NAME }}" = "husi" ]; then
+          # === 专线 2: husi / husi2 原厂全平台原生构建 ===
+          if [ "${{ env.APP_TYPE }}" = "husi" ]; then
             set -eo pipefail
             PLAT="${{ matrix.platform }}"
             ARCH="${{ matrix.arch }}"
@@ -732,8 +752,8 @@ jobs:
             exit 0
           fi
 
-          # === 专线 3: Exclave 原厂原生构建 ===
-          if [ "${{ env.PROJECT_NAME }}" = "Exclave" ]; then
+          # === 专线 3: Exclave / Exclave2 原厂原生构建 ===
+          if [ "${{ env.APP_TYPE }}" = "Exclave" ]; then
             set -eo pipefail
             chmod +x run gradlew
 
@@ -762,8 +782,8 @@ jobs:
             exit 0
           fi
 
-          # === 专线 4: v2rayNG 原厂原生构建 ===
-          if [ "${{ env.PROJECT_NAME }}" = "v2rayNG" ]; then
+          # === 专线 4: v2rayNG / v2rayNG2 原厂原生构建 ===
+          if [ "${{ env.APP_TYPE }}" = "v2rayNG" ]; then
             set -eo pipefail
             unset LOCAL_PROPERTIES KEYSTORE_PASS ALIAS_NAME ALIAS_PASS SIGNING_STORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD KEYSTORE KEY_ALIAS STORE_PASSWORD KEY_PASSWORD
 
@@ -793,8 +813,8 @@ jobs:
             exit 0
           fi
 
-          # === 专线 5: ClashMetaForAndroid 原厂原生构建 ===
-          if [ "${{ env.PROJECT_NAME }}" = "ClashMetaForAndroid" ]; then
+          # === 专线 5: ClashMetaForAndroid / ClashMetaForAndroid2 原厂原生构建 ===
+          if [ "${{ env.APP_TYPE }}" = "ClashMetaForAndroid" ]; then
             set -eo pipefail
 
             # 1. 给 Go 源码打原厂补丁
@@ -834,8 +854,8 @@ jobs:
             exit 0
           fi
 
-          # === 专线 6: FlClash 原厂全平台原生构建 ===
-          if [ "${{ env.PROJECT_NAME }}" = "FlClash" ]; then
+          # === 专线 6: FlClash / FlClash2 原厂全平台原生构建 ===
+          if [ "${{ env.APP_TYPE }}" = "FlClash" ]; then
             set -eo pipefail
             PLAT="${{ matrix.platform }}"
             ARCH="${{ matrix.arch }}"
@@ -883,8 +903,8 @@ jobs:
             exit 0
           fi
 
-          # === 专线 7: v2rayN 原厂桌面端原生构建 ===
-          if [ "${{ env.PROJECT_NAME }}" = "v2rayN" ]; then
+          # === 专线 7: v2rayN / v2rayNX 原厂桌面端原生构建 ===
+          if [ "${{ env.APP_TYPE }}" = "v2rayN" ]; then
             set -eo pipefail
             unset LOCAL_PROPERTIES KEYSTORE_PASS ALIAS_NAME ALIAS_PASS SIGNING_STORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD KEYSTORE KEY_ALIAS STORE_PASSWORD KEY_PASSWORD
 
@@ -938,14 +958,14 @@ jobs:
         run: |
           import os, shutil
 
-          project_name = os.environ.get("PROJECT_NAME", "").lower()
+          app_type = os.environ.get("APP_TYPE", "").lower()
           platform = os.environ.get("TARGET_PLATFORM", "android").lower()
 
           target_dir = "unified_dist"
           os.makedirs(target_dir, exist_ok=True)
 
-          # husi 精准提取原厂构建目录并打印体积，杜绝误抓字体等资源文件
-          if project_name == "husi":
+          # husi / husi2 精准提取原厂构建目录并打印体积，杜绝误抓字体等资源文件
+          if app_type == "husi":
               if platform == "android":
                   src_dir = "androidApp/build/outputs/apk"
                   valid_exts = (".apk",)
@@ -963,8 +983,8 @@ jobs:
                               print(f"-> 🎯 [husi] 提取成功: {f} ({size_mb:.1f} MB)")
               raise SystemExit(0)
 
-          # FlClash 精准提取 ./dist 目录产物
-          if project_name == "flclash":
+          # FlClash / FlClash2 精准提取 ./dist 目录产物
+          if app_type == "flclash":
               src_dir = "dist"
               valid_exts = (".apk", ".aab", ".exe", ".msi", ".zip", ".dmg", ".pkg", ".deb", ".rpm", ".zst", ".tar.gz", ".appimage")
               if os.path.isdir(src_dir):
@@ -977,8 +997,8 @@ jobs:
                               print(f"-> 🎯 [FlClash] 提取成功: {f} ({size_mb:.1f} MB)")
               raise SystemExit(0)
 
-          # v2rayN 精准提取 ./v2rayN_dist 目录产物
-          if project_name == "v2rayn":
+          # v2rayN / v2rayNX 精准提取 ./v2rayN_dist 目录产物
+          if app_type == "v2rayn":
               src_dir = "v2rayN_dist"
               if os.path.isdir(src_dir):
                   for f in os.listdir(src_dir):
