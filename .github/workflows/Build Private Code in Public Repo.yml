@@ -529,17 +529,18 @@ jobs:
                       else:
                           extracted_steps.append("(\n" + "\n".join(step_lines) + "\n)")
 
-          with open("extracted_steps.txt", "w", encoding="utf-8") as f:
+          temp_dir = os.environ.get("RUNNER_TEMP", "/tmp")
+          with open(os.path.join(temp_dir, "extracted_steps.txt"), "w", encoding="utf-8") as f:
               f.write("\n\n".join(extracted_steps) + "\n")
           EOF
 
           if [ "$RUNNER_OS" = "Windows" ]; then
-            echo -e "\$ErrorActionPreference = 'Stop'\n\$env:GITHUB_ENV = [System.IO.Path]::GetTempFileName()\n\$env:GITHUB_OUTPUT = [System.IO.Path]::GetTempFileName()\n\$env:CGO_ENABLED = '1'\n\$env:GRADLE_OPTS = '-Xmx4g'\n\$env:MATRIX_PLATFORM = '${{ matrix.platform }}'\n\$env:MATRIX_ARCH = '${{ matrix.arch }}'\n\$env:GH_TOKEN = '${{ secrets.PAT_TOKEN }}'\n" > dynamic_run.ps1
-            cat extracted_steps.txt >> dynamic_run.ps1
+            echo -e "\$ErrorActionPreference = 'Stop'\n\$env:GITHUB_ENV = [System.IO.Path]::GetTempFileName()\n\$env:GITHUB_OUTPUT = [System.IO.Path]::GetTempFileName()\n\$env:CGO_ENABLED = '1'\n\$env:GRADLE_OPTS = '-Xmx4g'\n\$env:MATRIX_PLATFORM = '${{ matrix.platform }}'\n\$env:MATRIX_ARCH = '${{ matrix.arch }}'\n\$env:GH_TOKEN = '${{ secrets.PAT_TOKEN }}'\n" > "$RUNNER_TEMP/dynamic_run.ps1"
+            cat "$RUNNER_TEMP/extracted_steps.txt" >> "$RUNNER_TEMP/dynamic_run.ps1"
           else
-            echo -e "#!/bin/bash\nset -eo pipefail\nexport GITHUB_ENV=\$(mktemp)\nexport GITHUB_OUTPUT=\$(mktemp)\nexport CGO_ENABLED=1\nexport GRADLE_OPTS=\"-Xmx4g\"\nexport MATRIX_PLATFORM='${{ matrix.platform }}'\nexport MATRIX_ARCH='${{ matrix.arch }}'\nexport GH_TOKEN='${{ secrets.PAT_TOKEN }}'\nexport GITHUB_REF='refs/heads/${{ env.TARGET_BRANCH }}'\nexport TARGET_BRANCH='${{ env.TARGET_BRANCH }}'\n" > dynamic_run.sh
-            cat extracted_steps.txt >> dynamic_run.sh
-            chmod +x dynamic_run.sh
+            echo -e "#!/bin/bash\nset -eo pipefail\nexport GITHUB_ENV=\$(mktemp)\nexport GITHUB_OUTPUT=\$(mktemp)\nexport CGO_ENABLED=1\nexport GRADLE_OPTS=\"-Xmx4g\"\nexport MATRIX_PLATFORM='${{ matrix.platform }}'\nexport MATRIX_ARCH='${{ matrix.arch }}'\nexport GH_TOKEN='${{ secrets.PAT_TOKEN }}'\nexport GITHUB_REF='refs/heads/${{ env.TARGET_BRANCH }}'\nexport TARGET_BRANCH='${{ env.TARGET_BRANCH }}'\n" > "$RUNNER_TEMP/dynamic_run.sh"
+            cat "$RUNNER_TEMP/extracted_steps.txt" >> "$RUNNER_TEMP/dynamic_run.sh"
+            chmod +x "$RUNNER_TEMP/dynamic_run.sh"
           fi
 
       # 12. 执行构建
@@ -721,9 +722,9 @@ jobs:
 
           # === 通用动态构建引擎 ===
           if [ "$RUNNER_OS" = "Windows" ]; then
-            pwsh .\dynamic_run.ps1
+            pwsh "$RUNNER_TEMP/dynamic_run.ps1"
           else
-            ./dynamic_run.sh
+            "$RUNNER_TEMP/dynamic_run.sh"
           fi
 
       # 13. 产物提取脱壳机
