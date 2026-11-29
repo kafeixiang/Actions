@@ -206,7 +206,7 @@ jobs:
 
       # 2. 检出目标私有仓库（含递归子模块，检出后立即清除 PAT 凭证防泄露）
       - name: Checkout Private Source
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           repository: ${{ env.TARGET_REPO }}
           token: ${{ secrets.PAT_TOKEN }}
@@ -348,7 +348,7 @@ jobs:
 
       - name: "[husi] Setup Go"
         if: env.PROJECT_NAME == 'husi'
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
@@ -371,7 +371,7 @@ jobs:
       # 6. 配置 Java 环境（跳过纯 Go / .NET / husi 项目）
       - name: Set up Java Runtime
         if: env.PROJECT_NAME != 'v2rayN' && env.PROJECT_NAME != 'husi' && env.PROJECT_NAME != 'sing-box' && env.PROJECT_NAME != 'mihomo' && env.PROJECT_NAME != 'Xray'
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v6
         with:
           java-version: ${{ env.DYNAMIC_JAVA }}
           distribution: 'temurin'
@@ -379,7 +379,7 @@ jobs:
       # 7. 配置 Go 环境（通用项目）
       - name: Set up Go Runtime
         if: env.PROJECT_NAME != 'husi' && env.PROJECT_NAME != 'v2rayN'
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@v7
         with:
           go-version: ${{ env.DYNAMIC_GO }}
           cache: true
@@ -414,7 +414,7 @@ jobs:
       # 8. 挂载 Gradle 编译缓存（跳过纯 Go / .NET / Flutter 项目）
       - name: Setup Gradle Cache for Fast Build
         if: env.PROJECT_NAME != 'v2rayN' && env.PROJECT_NAME != 'FlClash' && env.PROJECT_NAME != 'sing-box' && env.PROJECT_NAME != 'mihomo' && env.PROJECT_NAME != 'Xray'
-        uses: gradle/actions/setup-gradle@v5
+        uses: gradle/actions/setup-gradle@v6
         with:
           cache-read-only: false
 
@@ -1074,7 +1074,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Download All Built Artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release_assets
           merge-multiple: true
