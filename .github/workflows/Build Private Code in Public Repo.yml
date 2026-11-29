@@ -97,6 +97,25 @@ jobs:
             exit 0
           fi
 
+          # v2rayN 纯桌面端项目锁定（不支持 Android，按平台分配对应系统 Runner）
+          if echo "$REPO" | grep -q "v2rayN"; then
+            case "$PLAT" in
+              "all")
+                echo 'matrix={"include":[{"platform":"windows","arch":"amd64","os_runner":"windows-latest"},{"platform":"linux","arch":"amd64","os_runner":"ubuntu-24.04"},{"platform":"macos","arch":"arm64","os_runner":"macos-latest"}]}' >> $GITHUB_OUTPUT
+                ;;
+              "linux")
+                echo 'matrix={"include":[{"platform":"linux","arch":"amd64","os_runner":"ubuntu-24.04"}]}' >> $GITHUB_OUTPUT
+                ;;
+              "macos")
+                echo 'matrix={"include":[{"platform":"macos","arch":"arm64","os_runner":"macos-latest"}]}' >> $GITHUB_OUTPUT
+                ;;
+              *)
+                echo 'matrix={"include":[{"platform":"windows","arch":"amd64","os_runner":"windows-latest"}]}' >> $GITHUB_OUTPUT
+                ;;
+            esac
+            exit 0
+          fi
+
           # husi 严格按原厂 release.yml 架构矩阵展开（linux 自动双架构，windows amd64，macos arm64）
           if echo "$REPO" | grep -q "husi"; then
             case "$PLAT" in
@@ -121,9 +140,7 @@ jobs:
 
           get_runner() {
             local p="$1"
-            if echo "$REPO" | grep -q "v2rayN"; then
-              echo "windows-latest"
-            elif [ "$p" = "windows" ]; then
+            if [ "$p" = "windows" ]; then
               echo "windows-latest"
             elif [ "$p" = "macos" ] || [ "$MODE" = "mac" ]; then
               echo "macos-latest"
@@ -362,7 +379,7 @@ jobs:
 
       # 8. 配置 Go 环境（通用项目）
       - name: Set up Go Runtime
-        if: env.PROJECT_NAME != 'husi'
+        if: env.PROJECT_NAME != 'husi' && env.PROJECT_NAME != 'v2rayN'
         uses: actions/setup-go@v5
         with:
           go-version: ${{ env.DYNAMIC_GO }}
@@ -438,9 +455,9 @@ jobs:
             echo "ANDROID_NDK_ROOT=$NDK_PATH" >> $GITHUB_ENV
           fi
 
-      # 11. YAML 步阶解析与智能变量替换引擎 (6 大项目走原生专线，跳过此步)
+      # 11. YAML 步阶解析与智能变量替换引擎 (7 大项目走原生专线，跳过此步)
       - name: High-Fidelity Translate and Generate Build Script
-        if: env.PROJECT_NAME != 'NekoBoxForAndroid' && env.PROJECT_NAME != 'husi' && env.PROJECT_NAME != 'Exclave' && env.PROJECT_NAME != 'v2rayNG' && env.PROJECT_NAME != 'ClashMetaForAndroid' && env.PROJECT_NAME != 'FlClash'
+        if: env.PROJECT_NAME != 'NekoBoxForAndroid' && env.PROJECT_NAME != 'husi' && env.PROJECT_NAME != 'Exclave' && env.PROJECT_NAME != 'v2rayNG' && env.PROJECT_NAME != 'ClashMetaForAndroid' && env.PROJECT_NAME != 'FlClash' && env.PROJECT_NAME != 'v2rayN'
         shell: bash
         run: |
           python3 -m pip install --quiet pyyaml --break-system-packages 2>/dev/null || python3 -m pip install --quiet pyyaml 2>/dev/null || true
@@ -497,7 +514,7 @@ jobs:
               if not isinstance(env_dict, dict):
                   return lines
               for k, v in env_dict.items():
-                  val = re.sub(pat, smart_replace, str(v))
+                  val = re.sub(pat, smart_replace, str(v), flags=re.DOTALL).strip()
                   safe_val = val.replace('"', '\\"')
                   if is_windows:
                       lines.append(f'$env:{k} = "{safe_val}"')
@@ -561,14 +578,14 @@ jobs:
                   # 4. 注入 Step 级或 Job 默认 working-directory
                   wd = step.get("working-directory") or job_default_wd
                   if wd:
-                      wd_resolved = re.sub(pat, smart_replace, str(wd))
+                      wd_resolved = re.sub(pat, smart_replace, str(wd), flags=re.DOTALL).strip()
                       if is_windows:
                           step_lines.append(f'Push-Location "{wd_resolved}"')
                       else:
                           step_lines.append(f'cd "{wd_resolved}"')
 
-                  for line in run_cmd.splitlines():
-                      line = re.sub(pat, smart_replace, line)
+                  resolved_cmd = re.sub(pat, smart_replace, run_cmd, flags=re.DOTALL)
+                  for line in resolved_cmd.splitlines():
                       step_lines.append(line)
 
                   if wd and is_windows:
@@ -866,6 +883,45 @@ jobs:
             exit 0
           fi
 
+          # === 专线 7: v2rayN 原厂桌面端原生构建 ===
+          if [ "${{ env.PROJECT_NAME }}" = "v2rayN" ]; then
+            set -eo pipefail
+            unset LOCAL_PROPERTIES KEYSTORE_PASS ALIAS_NAME ALIAS_PASS SIGNING_STORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD KEYSTORE KEY_ALIAS STORE_PASSWORD KEY_PASSWORD
+
+            PLAT="${{ matrix.platform }}"
+            ARCH="${{ matrix.arch }}"
+            [ "$ARCH" = "amd64" ] && DOTNET_ARCH="x64" || DOTNET_ARCH="$ARCH"
+
+            if [ "$PLAT" = "macos" ]; then
+              RID="osx-${DOTNET_ARCH}"
+            elif [ "$PLAT" = "windows" ]; then
+              RID="win-${DOTNET_ARCH}"
+            else
+              RID="${PLAT}-${DOTNET_ARCH}"
+            fi
+
+            EXT_OPT=""
+            [ "$PLAT" = "windows" ] && EXT_OPT="-p:EnableWindowsTargeting=true"
+
+            mkdir -p v2rayN_out v2rayN_dist
+
+            echo "⚙️ 编译 v2rayN ($RID)..."
+            (
+              cd v2rayN
+              dotnet publish ./AmazTool/AmazTool.csproj -c Release -r "$RID" -p:SelfContained=true -p:PublishTrimmed=true $EXT_OPT -p:IsAot=false -o ../v2rayN_out
+              dotnet publish ./v2rayN.Desktop/v2rayN.Desktop.csproj -c Release -r "$RID" -p:SelfContained=true $EXT_OPT -p:IsAot=false -o ../v2rayN_out
+            )
+
+            # 清理调试符号
+            find v2rayN_out -type f \( -name '*.pdb' -o -name '*.debug' -o -name '*.dbg' -o -name '*.sym' \) -delete
+            find v2rayN_out -name '*.dSYM' -exec rm -rf {} + 2>/dev/null || true
+
+            # 跨平台打包成单个 zip
+            (python3 -c "import shutil; shutil.make_archive('v2rayN_dist/v2rayN-${PLAT}-${ARCH}', 'zip', 'v2rayN_out')" 2>/dev/null || python -c "import shutil; shutil.make_archive('v2rayN_dist/v2rayN-${PLAT}-${ARCH}', 'zip', 'v2rayN_out')")
+            echo "✅ 打包完成: v2rayN-${PLAT}-${ARCH}.zip"
+            exit 0
+          fi
+
           # 通用动态引擎项目清理签名变量，防止干扰 Gradle Base64 解析
           unset LOCAL_PROPERTIES KEYSTORE_PASS ALIAS_NAME ALIAS_PASS SIGNING_STORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD KEYSTORE KEY_ALIAS STORE_PASSWORD KEY_PASSWORD
 
@@ -919,6 +975,18 @@ jobs:
                               size_mb = os.path.getsize(full_p) / (1024 * 1024)
                               shutil.copy2(full_p, os.path.join(target_dir, f))
                               print(f"-> 🎯 [FlClash] 提取成功: {f} ({size_mb:.1f} MB)")
+              raise SystemExit(0)
+
+          # v2rayN 精准提取 ./v2rayN_dist 目录产物
+          if project_name == "v2rayn":
+              src_dir = "v2rayN_dist"
+              if os.path.isdir(src_dir):
+                  for f in os.listdir(src_dir):
+                      if f.lower().endswith(".zip"):
+                          full_p = os.path.join(src_dir, f)
+                          size_mb = os.path.getsize(full_p) / (1024 * 1024)
+                          shutil.copy2(full_p, os.path.join(target_dir, f))
+                          print(f"-> 🎯 [v2rayN] 提取成功: {f} ({size_mb:.1f} MB)")
               raise SystemExit(0)
 
           platform_ext_map = {
