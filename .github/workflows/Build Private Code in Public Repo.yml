@@ -198,7 +198,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y mingw-w64 libarchive-tools pkg-config
 
-      # 4. 剧本锁定与环境参数精准路由（husi 走原生专线，跳过此步）
+      # 3.5 补全 Flutter Linux 桌面端底层编译依赖（针对 FlClash）
+      - name: Install Flutter Linux Desktop Dependencies
+        if: runner.os == 'Linux' && env.PROJECT_NAME == 'FlClash' && matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libayatana-appindicator3-dev
+
+      # 4. 剧本锁定与环境参数全局动态提取（husi 走原生专线，跳过此步）
       - name: Select Compilation Workflow and Extract Versions
         id: extract_env
         if: env.PROJECT_NAME != 'husi'
@@ -213,17 +220,6 @@ jobs:
           PROJECT="${{ env.PROJECT_NAME }}"
           MODE="${{ env.BUILD_MODE }}"
           PLAT="${{ env.TARGET_PLATFORM }}"
-
-          # 特定项目原厂 Go / Java 版本解析
-          if [ "$PROJECT" = "NekoBoxForAndroid" ]; then
-            GO_VER="1.25.x"
-            JAVA_VER="21"
-          elif [ "$PROJECT" = "Exclave" ]; then
-            UPSTREAM_GO=$(grep -E '^[[:space:]]*go-version:' .github/workflows/release.yml 2>/dev/null | head -n 1 | sed -E "s/.*go-version:[[:space:]]*['\"]?([^'\"#[:space:]]+).*/\1/")
-            UPSTREAM_JAVA=$(grep -E '^[[:space:]]*java-version:' .github/workflows/release.yml 2>/dev/null | head -n 1 | sed -E "s/.*java-version:[[:space:]]*['\"]?([^'\"#[:space:]]+).*/\1/")
-            GO_VER="${UPSTREAM_GO:-1.27.4}"
-            JAVA_VER="${UPSTREAM_JAVA:-25}"
-          fi
 
           echo ">>>> 📡 正在针对 $PROJECT [$PLAT] 进行智能工作流配置查找..."
 
@@ -258,9 +254,29 @@ jobs:
             fi
           fi
 
+          # 兜底默认版本
+          if [ "$PROJECT" = "NekoBoxForAndroid" ]; then
+            GO_VER="1.25.x"
+            JAVA_VER="21"
+          elif [ "$PROJECT" = "Exclave" ]; then
+            GO_VER="1.27.4"
+            JAVA_VER="25"
+          fi
+
           if [ -n "$CHOSEN_WF" ] && [ -f "$CHOSEN_WF" ]; then
             echo ">>>> 🎯 成功锁定目标脚本: $CHOSEN_WF"
             echo "CHOSEN_WORKFLOW=$CHOSEN_WF" >> $GITHUB_ENV
+
+            # 全局自动提取原厂工作流里的 Go / Java / .NET / Flutter 版本（忽略 ${{ ... }} 表达式）
+            UPSTREAM_GO=$(grep -E '^[[:space:]]*go-version:' "$CHOSEN_WF" 2>/dev/null | grep -v '\${{' | head -n 1 | sed -E "s/.*go-version:[[:space:]]*['\"]?([^'\"#[:space:]]+).*/\1/" || true)
+            UPSTREAM_JAVA=$(grep -E '^[[:space:]]*java-version:' "$CHOSEN_WF" 2>/dev/null | grep -v '\${{' | head -n 1 | sed -E "s/.*java-version:[[:space:]]*['\"]?([^'\"#[:space:]]+).*/\1/" || true)
+            UPSTREAM_DOTNET=$(grep -E '^[[:space:]]*dotnet-version:' "$CHOSEN_WF" 2>/dev/null | grep -v '\${{' | head -n 1 | sed -E "s/.*dotnet-version:[[:space:]]*['\"]?([^'\"#[:space:]]+).*/\1/" || true)
+            UPSTREAM_FLUTTER=$(grep -E '^[[:space:]]*flutter-version:' "$CHOSEN_WF" 2>/dev/null | grep -v '\${{' | head -n 1 | sed -E "s/.*flutter-version:[[:space:]]*['\"]?([^'\"#[:space:]]+).*/\1/" || true)
+
+            [ -n "$UPSTREAM_GO" ] && GO_VER="$UPSTREAM_GO"
+            [ -n "$UPSTREAM_JAVA" ] && JAVA_VER="$UPSTREAM_JAVA"
+            [ -n "$UPSTREAM_DOTNET" ] && DOTNET_VER="$UPSTREAM_DOTNET"
+            [ -n "$UPSTREAM_FLUTTER" ] && FLUTTER_VER="$UPSTREAM_FLUTTER"
 
             if grep -qi "setup-zig" "$CHOSEN_WF" || grep -qi "zig" "$CHOSEN_WF"; then
               echo "HAS_ZIG=true" >> $GITHUB_ENV
@@ -271,6 +287,7 @@ jobs:
             exit 1
           fi
 
+          echo ">>>> 🔧 解析运行环境: Go=$GO_VER | Java=$JAVA_VER | .NET=$DOTNET_VER | Flutter=$FLUTTER_VER"
           echo "DYNAMIC_GO=$GO_VER" >> $GITHUB_ENV
           echo "DYNAMIC_JAVA=$JAVA_VER" >> $GITHUB_ENV
           echo "DYNAMIC_DOTNET=$DOTNET_VER" >> $GITHUB_ENV
@@ -334,6 +351,21 @@ jobs:
           go-version: ${{ env.DYNAMIC_GO }}
           cache: true
 
+      # 8.5 配置 .NET 桌面端环境（v2rayN）
+      - name: Set up .NET SDK
+        if: env.PROJECT_NAME == 'v2rayN'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DYNAMIC_DOTNET }}
+
+      # 8.6 配置 Flutter 桌面端/移动端环境（FlClash）
+      - name: Set up Flutter SDK
+        if: env.PROJECT_NAME == 'FlClash'
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.DYNAMIC_FLUTTER }}
+          cache: true
+
       # 9. 挂载 Gradle 编译缓存
       - name: Setup Gradle Cache for Fast Build
         if: env.PROJECT_NAME != 'v2rayN' && env.PROJECT_NAME != 'FlClash'
@@ -341,7 +373,7 @@ jobs:
         with:
           cache-read-only: false
 
-      # 10. 针对 Android 自动补充 SDK 映射（非 husi 项目）
+      # 10. 针对 Android 自动补充 SDK / NDK 映射（非 husi 项目）
       - name: Prepare Local Properties
         if: matrix.platform == 'android' && env.PROJECT_NAME != 'husi'
         shell: bash
@@ -351,11 +383,13 @@ jobs:
           if [ -n "$NDK_PATH" ]; then
             echo "ndk.dir=$NDK_PATH" >> local.properties
             echo "ANDROID_NDK_HOME=$NDK_PATH" >> $GITHUB_ENV
+            echo "NDK_HOME=$NDK_PATH" >> $GITHUB_ENV
+            echo "ANDROID_NDK_ROOT=$NDK_PATH" >> $GITHUB_ENV
           fi
 
-      # 11. YAML 步阶解析与智能变量替换引擎 (NekoBoxForAndroid、husi、Exclave 走原生专线，跳过此步)
+      # 11. YAML 步阶解析与智能变量替换引擎 (NekoBoxForAndroid、husi、Exclave、v2rayNG 走原生专线，跳过此步)
       - name: High-Fidelity Translate and Generate Build Script
-        if: env.PROJECT_NAME != 'NekoBoxForAndroid' && env.PROJECT_NAME != 'husi' && env.PROJECT_NAME != 'Exclave'
+        if: env.PROJECT_NAME != 'NekoBoxForAndroid' && env.PROJECT_NAME != 'husi' && env.PROJECT_NAME != 'Exclave' && env.PROJECT_NAME != 'v2rayNG'
         shell: bash
         run: |
           python3 -m pip install --quiet pyyaml --break-system-packages 2>/dev/null || python3 -m pip install --quiet pyyaml 2>/dev/null || true
@@ -366,6 +400,7 @@ jobs:
           wf_path = os.environ.get("CHOSEN_WORKFLOW")
           target_platform = os.environ.get("TARGET_PLATFORM", "android").lower()
           target_arch = os.environ.get("TARGET_ARCH_ENV", "amd64")
+          is_windows = os.environ.get("RUNNER_OS") == "Windows"
 
           with open(wf_path, "r", encoding="utf-8") as f:
               wf = yaml.safe_load(f)
@@ -393,18 +428,36 @@ jobs:
 
               # 只有明确是 token 才替换成 GH_TOKEN，严禁把签名类 secret 替换成 ghp_xxx
               if "token" in expr_lower:
-                  return "$GH_TOKEN"
+                  return "$env:GH_TOKEN" if is_windows else "$GH_TOKEN"
               if "secret" in expr_lower:
                   return ""
 
               if "ref_name" in expr_lower or "branch" in expr_lower:
-                  return "$TARGET_BRANCH"
+                  return "$env:TARGET_BRANCH" if is_windows else "$TARGET_BRANCH"
 
               if "ref" in expr_lower:
-                  return "$GITHUB_REF"
+                  return "$env:GITHUB_REF" if is_windows else "$GITHUB_REF"
 
               clean_v = re.sub(r'[^a-zA-Z0-9_]', '_', expr).upper()
-              return f"${clean_v}"
+              return f"$env:{clean_v}" if is_windows else f"${clean_v}"
+
+          def render_env_lines(env_dict):
+              lines = []
+              if not isinstance(env_dict, dict):
+                  return lines
+              for k, v in env_dict.items():
+                  val = re.sub(pat, smart_replace, str(v))
+                  safe_val = val.replace('"', '\\"')
+                  if is_windows:
+                      lines.append(f'$env:{k} = "{safe_val}"')
+                  else:
+                      lines.append(f'export {k}="{safe_val}"')
+              return lines
+
+          # 1. 注入工作流全局 env
+          wf_env_lines = render_env_lines(wf.get("env", {}) if isinstance(wf, dict) else {})
+          if wf_env_lines:
+              extracted_steps.append("\n".join(wf_env_lines))
 
           for job_key, job_val in jobs.items():
               if not isinstance(job_val, dict): continue
@@ -430,6 +483,15 @@ jobs:
 
               print(f">>>> ✅ 命中匹配当前平台 [{target_platform}] 的 Job: {job_key}")
 
+              # 2. 注入 Job 级 env
+              job_env_lines = render_env_lines(job_val.get("env", {}))
+              if job_env_lines:
+                  extracted_steps.append("\n".join(job_env_lines))
+
+              job_default_wd = None
+              if isinstance(job_val.get("defaults"), dict) and isinstance(job_val["defaults"].get("run"), dict):
+                  job_default_wd = job_val["defaults"]["run"].get("working-directory")
+
               for step in steps:
                   if not isinstance(step, dict): continue
                   run_cmd = step.get("run")
@@ -442,12 +504,30 @@ jobs:
                   if "android" in step_if and target_platform != "android": continue
 
                   step_lines = []
+                  # 3. 注入 Step 级 env
+                  step_lines.extend(render_env_lines(step.get("env", {})))
+
+                  # 4. 注入 Step 级或 Job 默认 working-directory
+                  wd = step.get("working-directory") or job_default_wd
+                  if wd:
+                      wd_resolved = re.sub(pat, smart_replace, str(wd))
+                      if is_windows:
+                          step_lines.append(f'Push-Location "{wd_resolved}"')
+                      else:
+                          step_lines.append(f'cd "{wd_resolved}"')
+
                   for line in run_cmd.splitlines():
                       line = re.sub(pat, smart_replace, line)
                       step_lines.append(line)
 
+                  if wd and is_windows:
+                      step_lines.append("Pop-Location")
+
                   if step_lines:
-                      extracted_steps.append("(\n" + "\n".join(step_lines) + "\n)")
+                      if is_windows:
+                          extracted_steps.append("& {\n" + "\n".join(step_lines) + "\n}")
+                      else:
+                          extracted_steps.append("(\n" + "\n".join(step_lines) + "\n)")
 
           with open("extracted_steps.txt", "w", encoding="utf-8") as f:
               f.write("\n\n".join(extracted_steps) + "\n")
@@ -605,6 +685,37 @@ jobs:
             exit 0
           fi
 
+          # === 专线 4: v2rayNG 原厂原生构建 ===
+          if [ "${{ env.PROJECT_NAME }}" = "v2rayNG" ]; then
+            set -eo pipefail
+            unset LOCAL_PROPERTIES KEYSTORE_PASS ALIAS_NAME ALIAS_PASS
+
+            # 1. 编译 libhevtun 并复制到 app/libs
+            bash compile-hevtun.sh
+            cp -r libs V2rayNG/app/
+
+            # 2. 动态读取子模块 Tag 并下载对应的 libv2ray.aar
+            CURRENT_TAG=$(git -C AndroidLibXrayLite describe --tags --abbrev=0)
+            echo "⚙️ 下载 libv2ray.aar (Tag: $CURRENT_TAG)..."
+            mkdir -p V2rayNG/app/libs
+            GH_TOKEN="${{ secrets.PAT_TOKEN }}" gh release download "$CURRENT_TAG" \
+              --repo 2dust/AndroidLibXrayLite \
+              --pattern "libv2ray.aar" \
+              --dir V2rayNG/app/libs --clobber
+
+            # 3. 编译 APK
+            cd V2rayNG
+            echo "sdk.dir=${ANDROID_HOME}" > local.properties
+            chmod +x gradlew
+            if [ "${{ env.BUILD_MODE }}" = "debug" ]; then
+              ./gradlew assembleDebug
+            else
+              ./gradlew licenseFdroidReleaseReport || true
+              ./gradlew assembleRelease
+            fi
+            exit 0
+          fi
+
           # 通用动态引擎项目清理签名变量，防止干扰 Gradle Base64 解析
           unset LOCAL_PROPERTIES KEYSTORE_PASS ALIAS_NAME ALIAS_PASS
 
@@ -692,10 +803,41 @@ jobs:
             echo "🎉 发布完成！"
           fi
 
-      # 15. Artifacts 归档
-      - name: Archive Artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ env.PROJECT_NAME }}--${{ env.TARGET_BRANCH }}--${{ matrix.platform }}-${{ matrix.arch }}--Artifacts
-          path: unified_dist
-          if-no-files-found: warn
+      # 15. Artifacts 按文件独立归档（每个产物单独打包上传，方便按需下载）
+      - name: Archive Artifacts Individually
+        if: always()
+        shell: bash
+        run: |
+          if [ ! -d "unified_dist" ] || [ -z "$(ls -A unified_dist 2>/dev/null)" ]; then
+            echo "⚠️ unified_dist 为空，跳过归档。"
+            exit 0
+          fi
+
+          # 在临时目录安装官方上传 SDK（不污染源码目录）
+          UPLOADER_DIR="$RUNNER_TEMP/artifact-uploader"
+          mkdir -p "$UPLOADER_DIR"
+          npm --prefix "$UPLOADER_DIR" install --no-save --silent @actions/artifact
+
+          NODE_PATH="$UPLOADER_DIR/node_modules" node << 'EOF'
+          const fs = require('fs');
+          const path = require('path');
+          const { DefaultArtifactClient } = require('@actions/artifact');
+
+          (async () => {
+            const client = new DefaultArtifactClient();
+            const distDir = path.resolve('unified_dist');
+            const files = fs.readdirSync(distDir).filter(f => fs.statSync(path.join(distDir, f)).isFile());
+
+            for (const file of files) {
+              const filePath = path.join(distDir, file);
+              const safeName = file.replace(/["<>|*?:\\/]/g, '_');
+              const sizeMB = (fs.statSync(filePath).size / (1024 * 1024)).toFixed(1);
+              console.log(`📦 正在独立上传: ${safeName} (${sizeMB} MB)`);
+              await client.uploadArtifact(safeName, [filePath], distDir);
+            }
+            console.log(`✅ 全部 ${files.length} 个文件已独立上传完成！`);
+          })().catch(err => {
+            console.error(err);
+            process.exit(1);
+          });
+          EOF
