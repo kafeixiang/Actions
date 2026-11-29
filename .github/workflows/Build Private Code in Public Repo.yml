@@ -201,7 +201,7 @@ jobs:
 
       # 2. 检出目标私有仓库
       - name: Checkout Private Source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: ${{ env.TARGET_REPO }}
           token: ${{ secrets.PAT_TOKEN }}
@@ -349,7 +349,7 @@ jobs:
 
       - name: "[husi] Setup Go"
         if: env.PROJECT_NAME == 'husi'
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
@@ -372,7 +372,7 @@ jobs:
       # 7. 配置 Java 环境（通用项目）
       - name: Set up Java Runtime
         if: env.PROJECT_NAME != 'v2rayN' && env.PROJECT_NAME != 'husi'
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           java-version: ${{ env.DYNAMIC_JAVA }}
           distribution: 'temurin'
@@ -380,15 +380,16 @@ jobs:
       # 8. 配置 Go 环境（通用项目）
       - name: Set up Go Runtime
         if: env.PROJECT_NAME != 'husi' && env.PROJECT_NAME != 'v2rayN'
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version: ${{ env.DYNAMIC_GO }}
           cache: true
+          cache-dependency-path: '**/go.sum'
 
       # 8.5 配置 .NET 桌面端环境（v2rayN）
       - name: Set up .NET SDK
         if: env.PROJECT_NAME == 'v2rayN'
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: ${{ env.DYNAMIC_DOTNET }}
 
@@ -414,7 +415,7 @@ jobs:
       # 9. 挂载 Gradle 编译缓存
       - name: Setup Gradle Cache for Fast Build
         if: env.PROJECT_NAME != 'v2rayN' && env.PROJECT_NAME != 'FlClash'
-        uses: gradle/actions/setup-gradle@v3
+        uses: gradle/actions/setup-gradle@v5
         with:
           cache-read-only: false
 
@@ -1048,7 +1049,7 @@ jobs:
 
       - name: Archive Artifacts Individually
         if: always()
-        uses: actions/github-script@v7
+        uses: actions/github-script@v8
         with:
           script: |
             const fs = require('node:fs');
