@@ -189,7 +189,7 @@ jobs:
               )
               content = base64.b64decode(res2.stdout.strip()).decode("utf-8", errors="ignore")
               runs_ons = re.findall(r'^\s*runs-on:\s*["\']?([^\n"\'#]+)', content, flags=re.MULTILINE)
-              if runs_ons and all("ubuntu" in r.lower() and "${{" not in r for r in runs_ons):
+              if runs_ons and all("ubuntu" in r.lower() and ("$" + "{{") not in r for r in runs_ons):
                   print("true")
               else:
                   print("false")
