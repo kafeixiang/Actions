@@ -90,17 +90,22 @@ env:
   PYTHONUTF8: '1'
 
 jobs:
-  # 1. 动态生成平台、原厂架构与 Runner 映射矩阵
+  # 1. 动态生成平台、原厂架构与 Runner 映射矩阵（支持通过 API 动态探测原厂 runs-on）
   setup_matrix:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.set_matrix.outputs.matrix }}
     steps:
       - id: set_matrix
+        env:
+          GH_TOKEN: ${{ secrets.PAT_TOKEN }}
         run: |
           REPO="${{ github.event.inputs.repo }}"
           MODE="${{ github.event.inputs.build_mode }}"
           PLAT="${{ github.event.inputs.target_platform }}"
+          PRESET="${{ github.event.inputs.branch_preset }}"
+          CUSTOM="${{ github.event.inputs.custom_branch }}"
+          BRANCH=$([ "$PRESET" = "CUSTOM_INPUT_BOX" ] && echo "$CUSTOM" || echo "$PRESET")
 
           # 纯 Android 项目锁定（自动兼容 NekoBox、Exclave2、ClashMetaForAndroid2、v2rayNG2）
           if echo "$REPO" | grep -qE "NekoBox|Exclave|ClashMetaForAndroid|v2rayNG"; then
@@ -149,9 +154,57 @@ jobs:
             exit 0
           fi
 
+          # 动态读取原厂工作流的 runs-on：若原厂 build Job 写死 ubuntu-*，则全平台统一用 ubuntu-24.04 交叉编译
+          ALL_UBUNTU="false"
+          if ! echo "$REPO" | grep -q "FlClash"; then
+            ALL_UBUNTU=$(python3 - "$REPO" "$BRANCH" "$MODE" << 'PYEOF' || echo "false"
+          import sys, json, subprocess, base64, re
+
+          repo, branch, mode = sys.argv[1], sys.argv[2], sys.argv[3].lower()
+          try:
+              res = subprocess.run(
+                  ["gh", "api", f"repos/{repo}/contents/.github/workflows?ref={branch}"],
+                  capture_output=True, text=True, check=True
+              )
+              files = json.loads(res.stdout)
+              if not isinstance(files, list):
+                  print("false"); sys.exit(0)
+
+              ymls = [f for f in files if isinstance(f, dict) and f.get("name", "").endswith((".yml", ".yaml"))]
+              chosen = None
+              for f in ymls:
+                  n = f["name"].lower()
+                  if any(x in n for x in ["lint", "test", "stale", "codeql"]):
+                      continue
+                  if mode in n or "build" in n or "release" in n:
+                      chosen = f["path"]; break
+              if not chosen and ymls:
+                  chosen = ymls[0]["path"]
+              if not chosen:
+                  print("false"); sys.exit(0)
+
+              res2 = subprocess.run(
+                  ["gh", "api", f"repos/{repo}/contents/{chosen}?ref={branch}", "--jq", ".content"],
+                  capture_output=True, text=True, check=True
+              )
+              content = base64.b64decode(res2.stdout.strip()).decode("utf-8", errors="ignore")
+              runs_ons = re.findall(r'^\s*runs-on:\s*["\']?([^\n"\'#]+)', content, flags=re.MULTILINE)
+              if runs_ons and all("ubuntu" in r.lower() and "${{" not in r for r in runs_ons):
+                  print("true")
+              else:
+                  print("false")
+          except Exception:
+              print("false")
+          PYEOF
+            )
+          fi
+          echo ">>>> 🔍 动态探测原厂 runs-on 结果: ALL_UBUNTU=$ALL_UBUNTU"
+
           get_runner() {
             local p="$1"
-            if [ "$p" = "windows" ]; then
+            if [ "$ALL_UBUNTU" = "true" ]; then
+              echo "ubuntu-24.04"
+            elif [ "$p" = "windows" ]; then
               echo "windows-latest"
             elif [ "$p" = "macos" ] || [ "$MODE" = "mac" ]; then
               echo "macos-latest"
@@ -169,7 +222,10 @@ jobs:
             echo "matrix={\"include\":[{\"platform\":\"android\",\"arch\":\"all\",\"os_runner\":\"$RUNNER_ANDROID\"},{\"platform\":\"macos\",\"arch\":\"arm64\",\"os_runner\":\"$RUNNER_MACOS\"},{\"platform\":\"windows\",\"arch\":\"amd64\",\"os_runner\":\"$RUNNER_WINDOWS\"},{\"platform\":\"linux\",\"arch\":\"amd64\",\"os_runner\":\"$RUNNER_LINUX\"}]}" >> $GITHUB_OUTPUT
           else
             RUNNER=$(get_runner "$PLAT")
-            echo "matrix={\"include\":[{\"platform\":\"$PLAT\",\"arch\":\"amd64\",\"os_runner\":\"$RUNNER\"}]}" >> $GITHUB_OUTPUT
+            ARCH_VAL="amd64"
+            [ "$PLAT" = "macos" ] && ARCH_VAL="arm64"
+            [ "$PLAT" = "android" ] && ARCH_VAL="all"
+            echo "matrix={\"include\":[{\"platform\":\"$PLAT\",\"arch\":\"$ARCH_VAL\",\"os_runner\":\"$RUNNER\"}]}" >> $GITHUB_OUTPUT
           fi
 
   # 2. 矩阵化并行编译任务
@@ -475,7 +531,7 @@ jobs:
             echo "ANDROID_NDK_ROOT=$NDK_PATH" >> $GITHUB_ENV
           fi
 
-      # 10. YAML 步阶解析与智能变量替换引擎 (7 大项目走原生专线，跳过此步)
+      # 10. YAML 步阶解析与智能变量替换引擎 (7 大项目走原生专线，其余项目走增强型通用引擎)
       - name: High-Fidelity Translate and Generate Build Script
         if: env.APP_TYPE != 'NekoBoxForAndroid' && env.APP_TYPE != 'husi' && env.APP_TYPE != 'Exclave' && env.APP_TYPE != 'v2rayNG' && env.APP_TYPE != 'ClashMetaForAndroid' && env.APP_TYPE != 'FlClash' && env.APP_TYPE != 'v2rayN'
         shell: bash
@@ -488,6 +544,9 @@ jobs:
           wf_path = os.environ.get("CHOSEN_WORKFLOW")
           target_platform = os.environ.get("TARGET_PLATFORM", "android").lower()
           target_arch = os.environ.get("TARGET_ARCH_ENV", "amd64")
+          if target_arch == "all":
+              target_arch = "arm64"
+          goos_val = "darwin" if target_platform == "macos" else target_platform
           is_windows = os.environ.get("RUNNER_OS") == "Windows"
 
           with open(wf_path, "r", encoding="utf-8") as f:
@@ -501,6 +560,18 @@ jobs:
           def smart_replace(match):
               expr = match.group(1).strip()
               expr_lower = expr.lower()
+
+              # Go 交叉编译字段映射
+              if "goos" in expr_lower:
+                  return goos_val
+              if "goarch" in expr_lower or "matrix.jobs.output" in expr_lower:
+                  return target_arch
+              if any(x in expr_lower for x in ["goamd64", "go386", "goarm", "gomips", "matrix.jobs.abi"]):
+                  return ""
+              if "setup-ndk.outputs.ndk-path" in expr_lower:
+                  return "$env:ANDROID_NDK_HOME" if is_windows else "$ANDROID_NDK_HOME"
+              if "matrix.jobs.ndk" in expr_lower:
+                  return "aarch64-linux-android34"
 
               if "matrix.platform" in expr_lower or "target_platform" in expr_lower:
                   return target_platform
@@ -525,6 +596,9 @@ jobs:
 
               if "ref" in expr_lower:
                   return "$env:GITHUB_REF" if is_windows else "$GITHUB_REF"
+
+              if "inputs." in expr_lower:
+                  return ""
 
               clean_v = re.sub(r'[^a-zA-Z0-9_]', '_', expr).upper()
               return f"$env:{clean_v}" if is_windows else f"${clean_v}"
@@ -555,7 +629,8 @@ jobs:
               job_id_name = f"{job_key} {job_val.get('name', '')}".lower()
               job_runs_on = str(job_val.get("runs-on", "")).lower()
 
-              if any(x in job_id_name for x in ["publish", "upload-release", "create-release", "draft", "changelog", "lint", "test"]):
+              # 过滤发布、镜像、测试、代码检查等无关 Job
+              if any(x in job_id_name for x in ["publish", "upload", "prerelease", "create-release", "draft", "changelog", "lint", "test", "docker"]):
                   continue
 
               has_android = "android" in job_id_name
@@ -586,7 +661,10 @@ jobs:
                   if not run_cmd: continue
 
                   step_if = str(step.get("if", "")).lower()
+                  # 跳过平台不匹配或附加打包/测试步骤
+                  if any(x in step_if for x in ["debian", "rpm", "pacman", "tarball", "test", "vendor"]): continue
                   if "macos" in step_if and target_platform != "macos": continue
+                  if "darwin" in step_if and target_platform != "macos": continue
                   if "windows" in step_if and target_platform != "windows": continue
                   if "linux" in step_if and target_platform != "linux": continue
                   if "android" in step_if and target_platform != "android": continue
@@ -615,7 +693,11 @@ jobs:
                       if is_windows:
                           extracted_steps.append("& {\n" + "\n".join(step_lines) + "\n}")
                       else:
-                          extracted_steps.append("(\n" + "\n".join(step_lines) + "\n)")
+                          # 每步结束后自动加载写入到 $GITHUB_ENV 的变量，确保跨步骤生效
+                          extracted_steps.append(
+                              "(\n" + "\n".join(step_lines) + "\n)\n"
+                              "set -a; [ -s \"$GITHUB_ENV\" ] && source \"$GITHUB_ENV\" 2>/dev/null || true; set +a"
+                          )
 
           temp_dir = os.environ.get("RUNNER_TEMP", "/tmp")
           with open(os.path.join(temp_dir, "extracted_steps.txt"), "w", encoding="utf-8") as f:
@@ -623,10 +705,10 @@ jobs:
           EOF
 
           if [ "$RUNNER_OS" = "Windows" ]; then
-            echo -e "\$ErrorActionPreference = 'Stop'\n\$env:GITHUB_ENV = [System.IO.Path]::GetTempFileName()\n\$env:GITHUB_OUTPUT = [System.IO.Path]::GetTempFileName()\n\$env:CGO_ENABLED = '1'\n\$env:GRADLE_OPTS = '-Xmx4g'\n\$env:MATRIX_PLATFORM = '${{ matrix.platform }}'\n\$env:MATRIX_ARCH = '${{ matrix.arch }}'\n\$env:GH_TOKEN = '${{ secrets.PAT_TOKEN }}'\n" > "$RUNNER_TEMP/dynamic_run.ps1"
+            echo -e "\$ErrorActionPreference = 'Stop'\n\$env:GITHUB_ENV = [System.IO.Path]::GetTempFileName()\n\$env:GITHUB_OUTPUT = [System.IO.Path]::GetTempFileName()\n\$env:CGO_ENABLED = '1'\n\$env:GRADLE_OPTS = '-Xmx4g'\n\$env:MATRIX_PLATFORM = '${{ matrix.platform }}'\n\$env:MATRIX_ARCH = '${{ matrix.arch }}'\n\$env:GH_TOKEN = '${{ secrets.PAT_TOKEN }}'\n\$env:GITHUB_REF_NAME = '${{ env.TARGET_BRANCH }}'\n" > "$RUNNER_TEMP/dynamic_run.ps1"
             cat "$RUNNER_TEMP/extracted_steps.txt" >> "$RUNNER_TEMP/dynamic_run.ps1"
           else
-            echo -e "#!/bin/bash\nset -eo pipefail\nexport GITHUB_ENV=\$(mktemp)\nexport GITHUB_OUTPUT=\$(mktemp)\nexport CGO_ENABLED=1\nexport GRADLE_OPTS=\"-Xmx4g\"\nexport MATRIX_PLATFORM='${{ matrix.platform }}'\nexport MATRIX_ARCH='${{ matrix.arch }}'\nexport GH_TOKEN='${{ secrets.PAT_TOKEN }}'\nexport GITHUB_REF='refs/heads/${{ env.TARGET_BRANCH }}'\nexport TARGET_BRANCH='${{ env.TARGET_BRANCH }}'\n" > "$RUNNER_TEMP/dynamic_run.sh"
+            echo -e "#!/bin/bash\nset -eo pipefail\nexport GITHUB_ENV=\$(mktemp)\nexport GITHUB_OUTPUT=\$(mktemp)\nexport CGO_ENABLED=1\nexport GRADLE_OPTS=\"-Xmx4g\"\nexport MATRIX_PLATFORM='${{ matrix.platform }}'\nexport MATRIX_ARCH='${{ matrix.arch }}'\nexport GH_TOKEN='${{ secrets.PAT_TOKEN }}'\nexport GITHUB_REF='refs/heads/${{ env.TARGET_BRANCH }}'\nexport GITHUB_REF_NAME='${{ env.TARGET_BRANCH }}'\nexport TARGET_BRANCH='${{ env.TARGET_BRANCH }}'\n" > "$RUNNER_TEMP/dynamic_run.sh"
             cat "$RUNNER_TEMP/extracted_steps.txt" >> "$RUNNER_TEMP/dynamic_run.sh"
             chmod +x "$RUNNER_TEMP/dynamic_run.sh"
           fi
@@ -1010,13 +1092,13 @@ jobs:
               raise SystemExit(0)
 
           platform_ext_map = {
-              "android": (".apk", ".aab", ".aar"),
-              "macos": (".dmg", ".pkg", ".zip", ".tar.gz", ".zst"),
+              "android": (".apk", ".aab", ".aar", ".gz"),
+              "macos": (".dmg", ".pkg", ".zip", ".tar.gz", ".gz", ".zst"),
               "windows": (".exe", ".msi", ".zip"),
-              "linux": (".appimage", ".deb", ".rpm", ".tar.gz", ".zst")
+              "linux": (".appimage", ".deb", ".rpm", ".tar.gz", ".gz", ".zst")
           }
 
-          allowed_exts = platform_ext_map.get(platform, (".apk", ".dmg", ".exe", ".deb", ".zip", ".zst"))
+          allowed_exts = platform_ext_map.get(platform, (".apk", ".dmg", ".exe", ".deb", ".zip", ".gz", ".zst"))
           ignored_dirs = [
               ".git", ".gradle", "gradle-wrapper", "node_modules",
               "intermediates", "build-cache", "tmp", "temp",
