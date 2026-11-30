@@ -132,6 +132,51 @@ jobs:
             exit 0
           fi
 
+          # mihomo 全量矩阵按平台拆分为 5 个并行任务（全在 ubuntu-24.04 交叉编译）
+          if echo "$REPO" | grep -q "mihomo"; then
+            case "$PLAT" in
+              "all")
+                echo 'matrix={"include":[{"platform":"linux","arch":"all","os_runner":"ubuntu-24.04"},{"platform":"macos","arch":"all","os_runner":"ubuntu-24.04"},{"platform":"windows","arch":"all","os_runner":"ubuntu-24.04"},{"platform":"android","arch":"all","os_runner":"ubuntu-24.04"},{"platform":"freebsd","arch":"all","os_runner":"ubuntu-24.04"}]}' >> $GITHUB_OUTPUT
+                ;;
+              *)
+                echo "matrix={\"include\":[{\"platform\":\"$PLAT\",\"arch\":\"all\",\"os_runner\":\"ubuntu-24.04\"}]}" >> $GITHUB_OUTPUT
+                ;;
+            esac
+            exit 0
+          fi
+
+          # Xray 全量矩阵按平台拆分为 6 个并行任务（全在 ubuntu-24.04 交叉编译）
+          if echo "$REPO" | grep -qi "Xray"; then
+            case "$PLAT" in
+              "all")
+                echo 'matrix={"include":[{"platform":"linux","arch":"all","os_runner":"ubuntu-24.04"},{"platform":"macos","arch":"all","os_runner":"ubuntu-24.04"},{"platform":"windows","arch":"all","os_runner":"ubuntu-24.04"},{"platform":"android","arch":"all","os_runner":"ubuntu-24.04"},{"platform":"freebsd","arch":"all","os_runner":"ubuntu-24.04"},{"platform":"openbsd","arch":"all","os_runner":"ubuntu-24.04"}]}' >> $GITHUB_OUTPUT
+                ;;
+              *)
+                echo "matrix={\"include\":[{\"platform\":\"$PLAT\",\"arch\":\"all\",\"os_runner\":\"ubuntu-24.04\"}]}" >> $GITHUB_OUTPUT
+                ;;
+            esac
+            exit 0
+          fi
+
+          # sing-box 专线矩阵（Windows 编 SFW 走 windows-latest，macOS 走 macos-latest，Linux/Android 走 ubuntu-24.04）
+          if echo "$REPO" | grep -q "sing-box"; then
+            case "$PLAT" in
+              "all")
+                echo 'matrix={"include":[{"platform":"android","arch":"all","os_runner":"ubuntu-24.04"},{"platform":"linux","arch":"all","os_runner":"ubuntu-24.04"},{"platform":"windows","arch":"all","os_runner":"windows-latest"},{"platform":"macos","arch":"all","os_runner":"macos-latest"}]}' >> $GITHUB_OUTPUT
+                ;;
+              "windows")
+                echo 'matrix={"include":[{"platform":"windows","arch":"all","os_runner":"windows-latest"}]}' >> $GITHUB_OUTPUT
+                ;;
+              "macos")
+                echo 'matrix={"include":[{"platform":"macos","arch":"all","os_runner":"macos-latest"}]}' >> $GITHUB_OUTPUT
+                ;;
+              *)
+                echo "matrix={\"include\":[{\"platform\":\"$PLAT\",\"arch\":\"all\",\"os_runner\":\"ubuntu-24.04\"}]}" >> $GITHUB_OUTPUT
+                ;;
+            esac
+            exit 0
+          fi
+
           # husi / husi2 严格按原厂 release.yml 架构矩阵展开（linux 自动双架构，windows amd64，macos arm64）
           if echo "$REPO" | grep -q "husi"; then
             case "$PLAT" in
@@ -291,9 +336,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # 3. 补全 Linux 下 CGO 交叉编译 Windows 所需的工具链（非 husi 项目）
+      # 3. 补全 Linux 下 CGO 交叉编译 Windows 所需的工具链（非 husi / sing-box / mihomo / Xray 项目）
       - name: Install Windows Cross-Compile Toolchain (MinGW-w64)
-        if: runner.os == 'Linux' && matrix.platform == 'windows' && env.APP_TYPE != 'husi'
+        if: runner.os == 'Linux' && matrix.platform == 'windows' && env.APP_TYPE != 'husi' && env.APP_TYPE != 'sing-box' && env.APP_TYPE != 'mihomo' && env.APP_TYPE != 'Xray'
         run: |
           sudo apt-get update
           sudo apt-get install -y mingw-w64 libarchive-tools pkg-config
@@ -327,8 +372,12 @@ jobs:
           echo ">>>> 📡 正在针对 ${{ env.PROJECT_NAME }} (类型: $PROJECT) [$PLAT] 进行智能工作流配置查找..."
 
           case "$PROJECT" in
-            "FlClash")
+            "FlClash"|"sing-box"|"mihomo")
               [ -f ".github/workflows/build.yaml" ] && CHOSEN_WF=".github/workflows/build.yaml"
+              [ -f ".github/workflows/build.yml" ] && CHOSEN_WF=".github/workflows/build.yml"
+              ;;
+            "Xray")
+              [ -f ".github/workflows/release.yml" ] && CHOSEN_WF=".github/workflows/release.yml"
               [ -f ".github/workflows/build.yml" ] && CHOSEN_WF=".github/workflows/build.yml"
               ;;
             "v2rayN"|"v2rayNG")
@@ -378,7 +427,7 @@ jobs:
               echo "HAS_ZIG=true" >> $GITHUB_ENV
               UPSTREAM_ZIG=$(grep -A 5 -i "setup-zig" "$CHOSEN_WF" 2>/dev/null | grep -E '^[[:space:]]*version:' | grep -v '[$]{{' | head -n 1 | sed -E "s/.*version:[[:space:]]*['\"]?([^'\"#[:space:]]+).*/\1/" || true)
             fi
-          elif [ "$PROJECT" != "NekoBoxForAndroid" ] && [ "$PROJECT" != "Exclave" ]; then
+          elif [ "$PROJECT" != "NekoBoxForAndroid" ] && [ "$PROJECT" != "Exclave" ] && [ "$PROJECT" != "sing-box" ] && [ "$PROJECT" != "mihomo" ] && [ "$PROJECT" != "Xray" ]; then
             echo "❌ 致命错误：无法定位编译剧本！"
             exit 1
           fi
@@ -437,16 +486,45 @@ jobs:
           cache-hash: ${{ hashFiles('launcher/**') }}
       # ============================================================
 
-      # 5. 配置 Zig 环境（通用项目）
+      # 5. 配置 Zig 环境（通用项目 & sing-box Linux SFL 客户端）
       - name: Set up Zig Toolchain
-        if: env.APP_TYPE != 'husi' && env.HAS_ZIG == 'true'
+        if: env.APP_TYPE != 'husi' && ((env.APP_TYPE != 'sing-box' && env.HAS_ZIG == 'true') || (env.APP_TYPE == 'sing-box' && matrix.platform == 'linux' && hashFiles('clients/desktop/package.json') != ''))
         uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.DYNAMIC_ZIG || 'latest' }}
 
-      # 6. 配置 Java 环境（跳过纯 Go / .NET / husi 项目）
+      # 5.5 配置 sing-box 桌面端 (SFW / SFL) 专属工具链（Rust + pnpm + Node.js）
+      - name: "[sing-box] Setup Rust (Windows SFW)"
+        if: env.APP_TYPE == 'sing-box' && matrix.platform == 'windows' && hashFiles('clients/desktop/package.json') != ''
+        uses: dtolnay/rust-toolchain@1.88.0
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: "[sing-box] Setup Rust (Linux SFL)"
+        if: env.APP_TYPE == 'sing-box' && matrix.platform == 'linux' && hashFiles('clients/desktop/package.json') != ''
+        uses: dtolnay/rust-toolchain@1.88.0
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - name: "[sing-box] Setup pnpm"
+        if: env.APP_TYPE == 'sing-box' && (matrix.platform == 'windows' || matrix.platform == 'linux') && hashFiles('clients/desktop/package.json') != ''
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: clients/desktop/package.json
+
+      - name: "[sing-box] Setup Node.js"
+        if: env.APP_TYPE == 'sing-box' && (matrix.platform == 'windows' || matrix.platform == 'linux') && hashFiles('clients/desktop/package.json') != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: clients/desktop/package.json
+          cache: pnpm
+          cache-dependency-path: |
+            clients/desktop/pnpm-lock.yaml
+            clients/desktop/dashboard/pnpm-lock.yaml
+
+      # 6. 配置 Java 环境（跳过纯 Go / .NET / husi 项目；sing-box 仅 Android 编译 SFA 时启用）
       - name: Set up Java Runtime
-        if: env.APP_TYPE != 'v2rayN' && env.APP_TYPE != 'husi' && env.APP_TYPE != 'sing-box' && env.APP_TYPE != 'mihomo' && env.APP_TYPE != 'Xray'
+        if: env.APP_TYPE != 'v2rayN' && env.APP_TYPE != 'husi' && env.APP_TYPE != 'mihomo' && env.APP_TYPE != 'Xray' && !(env.APP_TYPE == 'sing-box' && matrix.platform != 'android')
         uses: actions/setup-java@v6
         with:
           java-version: ${{ env.DYNAMIC_JAVA }}
@@ -487,9 +565,9 @@ jobs:
           add-to-path: true
           link-to-sdk: true
 
-      # 8. 挂载 Gradle 编译缓存（跳过纯 Go / .NET / Flutter 项目）
+      # 8. 挂载 Gradle 编译缓存（跳过纯 Go / .NET / Flutter 项目；sing-box 仅 Android 编译 SFA 时启用）
       - name: Setup Gradle Cache for Fast Build
-        if: env.APP_TYPE != 'v2rayN' && env.APP_TYPE != 'FlClash' && env.APP_TYPE != 'sing-box' && env.APP_TYPE != 'mihomo' && env.APP_TYPE != 'Xray'
+        if: env.APP_TYPE != 'v2rayN' && env.APP_TYPE != 'FlClash' && env.APP_TYPE != 'mihomo' && env.APP_TYPE != 'Xray' && !(env.APP_TYPE == 'sing-box' && matrix.platform != 'android')
         uses: gradle/actions/setup-gradle@v6
         with:
           cache-read-only: false
@@ -531,9 +609,9 @@ jobs:
             echo "ANDROID_NDK_ROOT=$NDK_PATH" >> $GITHUB_ENV
           fi
 
-      # 10. YAML 步阶解析与智能变量替换引擎 (7 大项目走原生专线，其余项目走增强型通用引擎)
+      # 10. YAML 步阶解析与智能变量替换引擎 (10 大项目走原生专线，其余项目走增强型通用引擎)
       - name: High-Fidelity Translate and Generate Build Script
-        if: env.APP_TYPE != 'NekoBoxForAndroid' && env.APP_TYPE != 'husi' && env.APP_TYPE != 'Exclave' && env.APP_TYPE != 'v2rayNG' && env.APP_TYPE != 'ClashMetaForAndroid' && env.APP_TYPE != 'FlClash' && env.APP_TYPE != 'v2rayN'
+        if: env.APP_TYPE != 'NekoBoxForAndroid' && env.APP_TYPE != 'husi' && env.APP_TYPE != 'Exclave' && env.APP_TYPE != 'v2rayNG' && env.APP_TYPE != 'ClashMetaForAndroid' && env.APP_TYPE != 'FlClash' && env.APP_TYPE != 'v2rayN' && env.APP_TYPE != 'sing-box' && env.APP_TYPE != 'mihomo' && env.APP_TYPE != 'Xray'
         shell: bash
         run: |
           python3 -m pip install --quiet pyyaml --break-system-packages 2>/dev/null || python3 -m pip install --quiet pyyaml 2>/dev/null || true
@@ -560,6 +638,11 @@ jobs:
           def smart_replace(match):
               expr = match.group(1).strip()
               expr_lower = expr.lower()
+
+              # 还原 ${{ env.XXX }} 为真实环境变量
+              if expr_lower.startswith("env."):
+                  var_name = expr[4:].strip()
+                  return f"$env:{var_name}" if is_windows else f"${var_name}"
 
               # Go 交叉编译字段映射
               if "goos" in expr_lower:
@@ -629,8 +712,8 @@ jobs:
               job_id_name = f"{job_key} {job_val.get('name', '')}".lower()
               job_runs_on = str(job_val.get("runs-on", "")).lower()
 
-              # 过滤发布、镜像、测试、代码检查等无关 Job
-              if any(x in job_id_name for x in ["publish", "upload", "prerelease", "create-release", "draft", "changelog", "lint", "test", "docker"]):
+              # 过滤发布、镜像、测试、资源检查、缓存清理、重型客户端等无关 Job
+              if any(x in job_id_name for x in ["publish", "upload", "prerelease", "create-release", "draft", "changelog", "lint", "test", "docker", "check-assets", "release-only", "cache_gc", "apple", "client", "library"]):
                   continue
 
               has_android = "android" in job_id_name
@@ -683,6 +766,14 @@ jobs:
                           step_lines.append(f'cd "{wd_resolved}"')
 
                   resolved_cmd = re.sub(pat, smart_replace, run_cmd, flags=re.DOTALL)
+
+                  # 缺失原厂外部缓存目录 resources/ 时开启单步容错，防止中断后续打包
+                  if "resources/" in resolved_cmd:
+                      if is_windows:
+                          step_lines.insert(0, 'if (-not (Test-Path "resources")) { $ErrorActionPreference = "Continue" }')
+                      else:
+                          step_lines.insert(0, '[ -d "resources" ] || set +e')
+
                   for line in resolved_cmd.splitlines():
                       step_lines.append(line)
 
@@ -1024,6 +1115,531 @@ jobs:
             exit 0
           fi
 
+          # === 专线 8: sing-box 全平台全架构核心 + 无签名桌面端 (SFW/SFL) + Android 客户端 (SFA) ===
+          if [ "${{ env.APP_TYPE }}" = "sing-box" ]; then
+            set -eo pipefail
+            PLAT="${{ matrix.platform }}"
+            unset KEYSTORE_PASS ALIAS_NAME ALIAS_PASS SIGNING_STORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD KEYSTORE KEY_ALIAS STORE_PASSWORD KEY_PASSWORD
+
+            # 1. 动态计算原厂版本号并打临时 Tag
+            TEMP_ENV=$(mktemp)
+            GITHUB_ENV="$TEMP_ENV" go run ./cmd/internal/read_tag --ci --nightly 2>/dev/null || true
+            VERSION=$(grep '^version=' "$TEMP_ENV" 2>/dev/null | cut -d'=' -f2 | tr -d '\r' || true)
+            [ -z "$VERSION" ] && VERSION=$(git describe --tags --always 2>/dev/null | sed 's/^v//' || echo "dev")
+            git tag -f "v${VERSION}"
+            echo ">>>> 🏷️ sing-box 版本号: $VERSION"
+
+            # 2. 动态读取原厂构建标签与 LDFLAGS
+            LDFLAGS_SHARED=$(cat release/LDFLAGS 2>/dev/null || echo "")
+            TAGS_OTHERS=$(cat release/DEFAULT_BUILD_TAGS_OTHERS 2>/dev/null || cat release/DEFAULT_BUILD_TAGS 2>/dev/null || echo "with_gvisor,with_quic,with_dhcp,with_wireguard,with_utls,with_clash_api")
+            TAGS_DEFAULT=$(cat release/DEFAULT_BUILD_TAGS 2>/dev/null || echo "$TAGS_OTHERS")
+
+            mkdir -p singbox_dist
+
+            pack_cli() {
+              local os_name="$1"
+              local arch_name="$2"
+              local bin_path="$3"
+              local dir_name="sing-box-${VERSION}-${os_name}-${arch_name}"
+              mkdir -p "singbox_dist/${dir_name}"
+              [ -f LICENSE ] && cp LICENSE "singbox_dist/${dir_name}/"
+              if [ "$os_name" = "windows" ]; then
+                mv "$bin_path" "singbox_dist/${dir_name}/sing-box.exe"
+                if command -v zip >/dev/null 2>&1; then
+                  (cd singbox_dist && zip -rq "${dir_name}.zip" "${dir_name}")
+                else
+                  (python3 -c "import shutil; shutil.make_archive('singbox_dist/${dir_name}', 'zip', 'singbox_dist', '${dir_name}')" 2>/dev/null || python -c "import shutil; shutil.make_archive('singbox_dist/${dir_name}', 'zip', 'singbox_dist', '${dir_name}')")
+                fi
+              else
+                mv "$bin_path" "singbox_dist/${dir_name}/sing-box"
+                (cd singbox_dist && tar -czf "${dir_name}.tar.gz" "${dir_name}")
+              fi
+              rm -rf "singbox_dist/${dir_name}"
+              echo "✅ 打包完成: ${dir_name}"
+            }
+
+            if [ "$PLAT" = "linux" ]; then
+              # Part A: Linux CLI (amd64, arm64)
+              for ARCH in amd64 arm64; do
+                echo "⚙️ 编译 sing-box linux/${ARCH}..."
+                CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -v -trimpath -o sing-box -tags "$TAGS_OTHERS" \
+                  -ldflags "-X 'github.com/sagernet/sing-box/constant.Version=${VERSION}' ${LDFLAGS_SHARED} -s -w -buildid=" \
+                  ./cmd/sing-box
+                pack_cli "linux" "$ARCH" "sing-box"
+              done
+
+              # Part B: 无签名版 Linux 桌面客户端 (SFL x64)
+              if [ -f "clients/desktop/package.json" ]; then
+                echo "⚙️ 检测到 clients/desktop，开始编译无签名版 SFL (x64)..."
+                go run -v ./cmd/internal/update_desktop_version --ci --nightly || true
+
+                if [ -f ".github/CRONET_GO_VERSION" ]; then
+                  CRONET_GO_VERSION=$(cat .github/CRONET_GO_VERSION | tr -d '\r')
+                  git init ~/cronet-go
+                  git -C ~/cronet-go remote add origin https://github.com/sagernet/cronet-go.git
+                  git -C ~/cronet-go fetch --depth=1 origin "$CRONET_GO_VERSION"
+                  git -C ~/cronet-go checkout FETCH_HEAD
+                  git -C ~/cronet-go submodule update --init --recursive --depth=1
+                  rm -f ~/cronet-go/naiveproxy/src/build/linux/sysroot_scripts/keyring.gpg
+                  (cd ~/cronet-go && GPG_TTY=/dev/null ./naiveproxy/src/build/linux/sysroot_scripts/generate_keyring.sh)
+                  (cd ~/cronet-go && go run ./cmd/build-naive --target=linux/amd64 download-toolchain)
+                  CRONET_ENV=$(mktemp)
+                  (cd ~/cronet-go && go run ./cmd/build-naive --target=linux/amd64 env > "$CRONET_ENV")
+                  set -a; source "$CRONET_ENV"; set +a
+                fi
+
+                sudo apt-get update && sudo apt-get install -y libarchive-tools rpm zstd
+                pnpm -C clients/desktop install
+                CGO_ENABLED=0 pnpm -C clients/desktop package:linux -- deb rpm pacman x64
+                cp clients/desktop/release/SFL-*.deb clients/desktop/release/SFL-*.rpm clients/desktop/release/SFL-*.pkg.tar.zst singbox_dist/ 2>/dev/null || true
+              fi
+
+            elif [ "$PLAT" = "windows" ]; then
+              # Part A: Windows CLI (amd64, arm64)
+              for ARCH in amd64 arm64; do
+                echo "⚙️ 编译 sing-box windows/${ARCH}..."
+                CGO_ENABLED=0 GOOS=windows GOARCH="$ARCH" go build -v -trimpath -o sing-box.exe -tags "$TAGS_OTHERS" \
+                  -ldflags "-X 'github.com/sagernet/sing-box/constant.Version=${VERSION}' ${LDFLAGS_SHARED} -s -w -buildid=" \
+                  ./cmd/sing-box
+                pack_cli "windows" "$ARCH" "sing-box.exe"
+              done
+
+              # Part B: 无签名版 Windows 桌面客户端 (SFW x64)
+              if [ -f "clients/desktop/package.json" ]; then
+                echo "⚙️ 检测到 clients/desktop，开始编译无签名版 SFW (x64)..."
+                go run -v ./cmd/internal/update_desktop_version --ci --nightly || true
+                pnpm -C clients/desktop install
+                pnpm -C clients/desktop package:win -- x64
+                cp clients/desktop/release/SFW-*.exe singbox_dist/ 2>/dev/null || true
+              fi
+
+            elif [ "$PLAT" = "macos" ]; then
+              for ARCH in arm64 amd64; do
+                echo "⚙️ 编译 sing-box darwin/${ARCH}..."
+                CGO_ENABLED=1 GOOS=darwin GOARCH="$ARCH" go build -v -trimpath -o sing-box -tags "$TAGS_DEFAULT" \
+                  -ldflags "-X 'github.com/sagernet/sing-box/constant.Version=${VERSION}' ${LDFLAGS_SHARED} -s -w -buildid=" \
+                  ./cmd/sing-box
+                pack_cli "darwin" "$ARCH" "sing-box"
+              done
+
+            elif [ "$PLAT" = "android" ]; then
+              # Part A: Android CLI (arm64, amd64, armv7)
+              NDK_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+              go install -v ./cmd/internal/build
+              export PATH="$PATH:$(go env GOPATH)/bin"
+
+              for PAIR in "arm64:aarch64-linux-android23" "amd64:x86_64-linux-android23" "arm:armv7a-linux-androideabi23"; do
+                ARCH="${PAIR%%:*}"
+                NDK_PREFIX="${PAIR##*:}"
+                echo "⚙️ 编译 sing-box android/${ARCH}..."
+                CC="${NDK_BIN}/${NDK_PREFIX}-clang" CXX="${NDK_BIN}/${NDK_PREFIX}-clang++" \
+                  CGO_ENABLED=1 GOOS=android GOARCH="$ARCH" build go build -v -trimpath -o sing-box -tags "$TAGS_OTHERS" \
+                  -ldflags "-X 'github.com/sagernet/sing-box/constant.Version=${VERSION}' ${LDFLAGS_SHARED} -s -w -buildid=" \
+                  ./cmd/sing-box
+                pack_cli "android" "$ARCH" "sing-box"
+              done
+
+              # Part B: Android 客户端 (SFA APK)
+              if [ -d "clients/android" ] && [ -f "clients/android/gradlew" ]; then
+                echo "⚙️ 检测到 clients/android，开始编译 libbox.aar 与 SFA APK..."
+                make lib_install
+                go run ./cmd/internal/build_libbox -target android
+                mkdir -p clients/android/app/libs
+                cp libbox.aar libbox-legacy.aar clients/android/app/libs/ 2>/dev/null || cp libbox*.aar clients/android/app/libs/
+                go run -v ./cmd/internal/update_android_version --ci --nightly || true
+
+                (
+                  cd clients/android
+                  chmod +x gradlew
+                  if [ "${{ env.BUILD_MODE }}" = "debug" ]; then
+                    ./gradlew --build-cache --parallel :app:assembleOtherDebug
+                  else
+                    ./gradlew --build-cache --parallel :app:assembleOtherRelease :app:assembleOtherLegacyRelease
+                  fi
+                )
+                find clients/android/app/build/outputs/apk -name "*.apk" -exec cp {} singbox_dist/ \;
+              fi
+            fi
+            exit 0
+          fi
+
+          # === 专线 9: mihomo 动态展开原厂全量矩阵构建 (130+ 官方全产物) ===
+          if [ "${{ env.APP_TYPE }}" = "mihomo" ]; then
+            set -eo pipefail
+            unset LOCAL_PROPERTIES KEYSTORE_PASS ALIAS_NAME ALIAS_PASS SIGNING_STORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD KEYSTORE KEY_ALIAS STORE_PASSWORD KEY_PASSWORD
+
+            PLAT="${{ matrix.platform }}"
+            # 1. 更新内置 CA 证书
+            sudo apt-get update && sudo apt-get install -y ca-certificates
+            sudo update-ca-certificates
+            [ -d "component/ca" ] && cp -f /etc/ssl/certs/ca-certificates.crt component/ca/ca-certificates.crt
+
+            # 2. Linux 任务安装 fpm 打包工具（用于生成 .deb / .rpm / .pkg.tar.zst）
+            if [ "$PLAT" = "linux" ]; then
+              sudo apt-get install -y rpm libarchive-tools ruby-dev build-essential
+              sudo gem install --no-document fpm
+            fi
+
+            python3 -m pip install --quiet pyyaml --break-system-packages 2>/dev/null || python3 -m pip install --quiet pyyaml 2>/dev/null || true
+
+            # 3. 动态解析原厂 build.yml 中的 strategy.matrix.jobs 并全量编译打包
+            TARGET_PLATFORM="$PLAT" TARGET_BRANCH="${{ env.TARGET_BRANCH }}" GH_TOKEN="${{ secrets.PAT_TOKEN }}" python3 << 'PYEOF'
+          import os, sys, yaml, subprocess, shutil, json, urllib.request, re
+
+          plat = os.environ["TARGET_PLATFORM"].lower()
+          goos_filter = "darwin" if plat == "macos" else plat
+          branch = os.environ["TARGET_BRANCH"]
+          wf_path = os.environ.get("CHOSEN_WORKFLOW") or ".github/workflows/build.yml"
+          ndk_home = os.environ.get("ANDROID_NDK_HOME", "")
+
+          with open(wf_path, "r", encoding="utf-8") as f:
+              wf = yaml.safe_load(f)
+
+          matrix_jobs = wf.get("jobs", {}).get("build", {}).get("strategy", {}).get("matrix", {}).get("jobs", [])
+          items = [j for j in matrix_jobs if str(j.get("goos", "")).lower() == goos_filter]
+          print(f">>>> 🎯 [{plat}] 从原厂工作流解析到 {len(items)} 个编译目标")
+
+          if not items:
+              sys.exit(0)
+
+          short_sha = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], text=True).strip()
+          version = f"{branch.lower()}-{short_sha}".replace("/", "-")
+          build_time = subprocess.check_output(["date"], text=True).strip()
+
+          # 计算 fpm 使用的 PackageVersion
+          pkg_ver = f"1.0.0.{version.replace('-', '.')}"
+          try:
+              req = urllib.request.Request("https://api.github.com/repos/MetaCubeX/mihomo/releases/latest", headers={"User-Agent": "gh-actions"})
+              with urllib.request.urlopen(req, timeout=10) as resp:
+                  tag = json.loads(resp.read().decode()).get("tag_name", "").lstrip("v")
+                  parts = tag.split(".")
+                  if parts and parts[-1].isdigit():
+                      parts[-1] = str(int(parts[-1]) + 1)
+                      pkg_ver = ".".join(parts) + "." + version.replace("-", ".")
+          except Exception:
+              pass
+
+          os.makedirs("mihomo_dist", exist_ok=True)
+          go_cache_dir = os.path.join(os.environ.get("RUNNER_TEMP", "/tmp"), "metacubex_go")
+          os.makedirs(go_cache_dir, exist_ok=True)
+
+          # 拉取 MetaCubeX/go 资产清单，用于精准匹配老版本 Go (Win7 / macOS 10.13 / Linux 2.6)
+          mcx_assets = []
+          try:
+              req = urllib.request.Request("https://api.github.com/repos/MetaCubeX/go/releases/tags/build", headers={"User-Agent": "gh-actions"})
+              with urllib.request.urlopen(req, timeout=15) as resp:
+                  mcx_assets = json.loads(resp.read().decode()).get("assets", [])
+          except Exception:
+              pass
+
+          default_go_bin = shutil.which("go")
+          go_bins = {}
+
+          def get_go_bin(gover):
+              if not gover:
+                  return default_go_bin
+              if gover in go_bins:
+                  return go_bins[gover]
+              dest = os.path.join(go_cache_dir, f"go_{gover}")
+              bin_p = os.path.join(dest, "go", "bin", "go")
+              if os.path.isfile(bin_p):
+                  go_bins[gover] = bin_p
+                  return bin_p
+              url = None
+              if gover == "custom":
+                  url = "https://github.com/MetaCubeX/loongarch64-golang/releases/download/1.26.0/go1.26.0.linux-amd64.tar.gz"
+              else:
+                  pat = re.compile(rf"^go{re.escape(str(gover))}(\.\d+)?\.linux-amd64\.tar\.gz$")
+                  matches = [a["browser_download_url"] for a in mcx_assets if pat.match(a.get("name", ""))]
+                  if matches:
+                      url = sorted(matches)[-1]
+              if url:
+                  print(f"⚙️ 下载 MetaCubeX 定制 Go ({gover}): {url}")
+                  os.makedirs(dest, exist_ok=True)
+                  tgz = os.path.join(dest, "go.tar.gz")
+                  r = subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", tgz, url])
+                  if r.returncode == 0:
+                      subprocess.run(["tar", "-xzf", tgz, "-C", dest], check=True)
+                      os.remove(tgz)
+                      if os.path.isfile(bin_p):
+                          go_bins[gover] = bin_p
+                          return bin_p
+              print(f"⚠️ 未能获取定制 Go ({gover})，回退使用默认 Go")
+              go_bins[gover] = default_go_bin
+              return default_go_bin
+
+          if goos_filter == "linux" and os.path.isfile(".github/release/.fpm_systemd"):
+              shutil.copy2(".github/release/.fpm_systemd", ".fpm")
+
+          for idx, item in enumerate(items, 1):
+              goos = str(item["goos"])
+              goarch = str(item["goarch"])
+              output = str(item["output"])
+              gover = str(item.get("goversion", "")) if item.get("goversion") else ""
+              go_bin = get_go_bin(gover)
+
+              env = os.environ.copy()
+              env["GOOS"] = goos
+              env["GOARCH"] = goarch
+              env["GOTOOLCHAIN"] = "local"
+              for k_yaml, k_env in [("goamd64", "GOAMD64"), ("go386", "GO386"), ("goarm", "GOARM"), ("gomips", "GOMIPS")]:
+                  if item.get(k_yaml):
+                      env[k_env] = str(item[k_yaml])
+                  else:
+                      env.pop(k_env, None)
+
+              if goos == "android":
+                  env["CGO_ENABLED"] = "1"
+                  ndk_prefix = str(item.get("ndk", "aarch64-linux-android34"))
+                  cc = os.path.join(ndk_home, "toolchains/llvm/prebuilt/linux-x86_64/bin", f"{ndk_prefix}-clang")
+                  if not os.path.isfile(cc):
+                      # 若 NDK 中无 exact API 34，自动降级匹配同前缀最新 clang
+                      bin_dir = os.path.join(ndk_home, "toolchains/llvm/prebuilt/linux-x86_64/bin")
+                      base_prefix = re.sub(r"\d+$", "", ndk_prefix)
+                      cands = sorted([f for f in os.listdir(bin_dir) if f.startswith(base_prefix) and f.endswith("-clang") and not f.endswith("++")])
+                      if cands:
+                          cc = os.path.join(bin_dir, cands[-1])
+                  env["CC"] = cc
+                  build_tag = ""
+              else:
+                  env["CGO_ENABLED"] = "0"
+                  build_tag = "-extldflags --static"
+
+              bin_name = "mihomo.exe" if goos == "windows" else "mihomo"
+              ldflags = f"{build_tag} -X 'github.com/metacubex/mihomo/constant.Version={version}' -X 'github.com/metacubex/mihomo/constant.BuildTime={build_time}' -w -s -buildid="
+
+              print(f"⚙️ [{idx}/{len(items)}] 编译 mihomo-{goos}-{output} (go={gover or 'default'})...")
+              subprocess.run(
+                  [go_bin, "build", "-tags", "with_gvisor", "-trimpath", "-ldflags", ldflags, "-o", bin_name],
+                  env=env, check=True
+              )
+
+              if goos == "windows":
+                  named_exe = f"mihomo-{goos}-{output}.exe"
+                  shutil.copy2(bin_name, named_exe)
+                  zip_path = os.path.join("mihomo_dist", f"mihomo-{goos}-{output}-{version}.zip")
+                  subprocess.run(["zip", "-q", zip_path, named_exe], check=True)
+                  os.remove(named_exe)
+              else:
+                  gz_path = os.path.join("mihomo_dist", f"mihomo-{goos}-{output}-{version}.gz")
+                  with open(gz_path, "wb") as gz_out:
+                      subprocess.run(["gzip", "-c", bin_name], stdout=gz_out, check=True)
+
+              # Linux 系统包 (.deb / .rpm / .pkg.tar.zst)
+              if goos == "linux":
+                  if item.get("debian"):
+                      subprocess.run([
+                          "fpm", "-f", "-t", "deb", "-v", pkg_ver,
+                          "-p", os.path.join("mihomo_dist", f"mihomo-{goos}-{output}-{version}.deb"),
+                          "--architecture", str(item["debian"]),
+                          f"{bin_name}=/usr/bin/mihomo"
+                      ], check=True)
+                  if item.get("rpm"):
+                      subprocess.run([
+                          "fpm", "-f", "-t", "rpm", "-v", pkg_ver,
+                          "-p", os.path.join("mihomo_dist", f"mihomo-{goos}-{output}-{version}.rpm"),
+                          "--architecture", str(item["rpm"]),
+                          f"{bin_name}=/usr/bin/mihomo"
+                      ], check=True)
+                  if item.get("pacman"):
+                      subprocess.run([
+                          "fpm", "-f", "-t", "pacman", "-v", pkg_ver,
+                          "-p", os.path.join("mihomo_dist", f"mihomo-{goos}-{output}-{version}.pkg.tar.zst"),
+                          "--architecture", str(item["pacman"]),
+                          f"{bin_name}=/usr/bin/mihomo"
+                      ], check=True)
+
+              os.remove(bin_name)
+
+          print(f"✅ [{plat}] 全部构建完成，共生成 {len(os.listdir('mihomo_dist'))} 个产物文件！")
+          PYEOF
+            exit 0
+          fi
+
+          # === 专线 10: Xray 动态展开原厂全量矩阵构建 (全平台全架构官方命名 zip) ===
+          if [ "${{ env.APP_TYPE }}" = "Xray" ]; then
+            set -eo pipefail
+            unset LOCAL_PROPERTIES KEYSTORE_PASS ALIAS_NAME ALIAS_PASS SIGNING_STORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD KEYSTORE KEY_ALIAS STORE_PASSWORD KEY_PASSWORD
+
+            PLAT="${{ matrix.platform }}"
+            go mod download
+            python3 -m pip install --quiet pyyaml --break-system-packages 2>/dev/null || python3 -m pip install --quiet pyyaml 2>/dev/null || true
+
+            TARGET_PLATFORM="$PLAT" python3 << 'PYEOF'
+          import os, sys, yaml, json, subprocess, shutil, itertools, re
+
+          plat = os.environ["TARGET_PLATFORM"].lower()
+          goos_filter = "darwin" if plat == "macos" else plat
+          wf_path = os.environ.get("CHOSEN_WORKFLOW") or ".github/workflows/release.yml"
+          if not os.path.isfile(wf_path):
+              for cand in [".github/workflows/build.yml", ".github/workflows/release.yml"]:
+                  if os.path.isfile(cand):
+                      wf_path = cand; break
+
+          ndk_home = os.environ.get("ANDROID_NDK_HOME", "")
+
+          with open(wf_path, "r", encoding="utf-8") as f:
+              wf = yaml.safe_load(f)
+
+          # 读取官方 friendly-filenames.json
+          friendly_map = {}
+          ff_path = ".github/build/friendly-filenames.json"
+          if os.path.isfile(ff_path):
+              with open(ff_path, "r", encoding="utf-8") as f:
+                  friendly_map = json.load(f)
+
+          def expand_job_matrix(job_dict):
+              matrix = job_dict.get("strategy", {}).get("matrix", {})
+              if not isinstance(matrix, dict):
+                  return []
+              goos_list = [str(x) for x in (matrix.get("goos") or [])]
+              goarch_list = [str(x) for x in (matrix.get("goarch") or [])]
+              goarm_list = [str(x) for x in (matrix.get("goarm") or [""])]
+              excludes = matrix.get("exclude") or []
+              includes = matrix.get("include") or []
+
+              res = []
+              for g_os, g_arch, g_arm in itertools.product(goos_list, goarch_list, goarm_list):
+                  item = {"goos": g_os, "goarch": g_arch}
+                  if g_arch == "arm" and g_arm:
+                      item["goarm"] = g_arm
+                  excluded = False
+                  for ex in excludes:
+                      if all(str(item.get(k, "")) == str(v) for k, v in ex.items()):
+                          excluded = True
+                          break
+                  if not excluded:
+                      res.append(item)
+
+              for inc in includes:
+                  if isinstance(inc, dict) and inc.get("goos") and inc.get("goarch"):
+                      item = {"goos": str(inc["goos"]), "goarch": str(inc["goarch"])}
+                      if inc.get("goarm") is not None:
+                          item["goarm"] = str(inc["goarm"])
+                      if inc.get("patch-assetname"):
+                          item["patch-assetname"] = str(inc["patch-assetname"])
+                      res.append(item)
+              return res
+
+          jobs = wf.get("jobs", {}) if isinstance(wf, dict) else {}
+          raw_items = []
+          for j_key in ["build", "build-release-only"]:
+              if isinstance(jobs.get(j_key), dict):
+                  raw_items.extend(expand_job_matrix(jobs[j_key]))
+
+          # 去重并按当前平台过滤
+          seen = set()
+          items = []
+          for it in raw_items:
+              if it["goos"].lower() != goos_filter:
+                  continue
+              key = (it["goos"], it["goarch"], it.get("goarm", ""))
+              if key not in seen:
+                  seen.add(key)
+                  items.append(it)
+
+          print(f">>>> 🎯 [Xray-{plat}] 从原厂工作流解析到 {len(items)} 个编译目标")
+          if not items:
+              sys.exit(0)
+
+          commid = subprocess.check_output(["git", "describe", "--always", "--dirty"], text=True).strip()
+          os.makedirs("xray_dist", exist_ok=True)
+
+          for idx, item in enumerate(items, 1):
+              goos = item["goos"]
+              goarch = item["goarch"]
+              goarm = item.get("goarm", "")
+
+              lookup_key = f"{goos}-{goarch}{goarm}" if (goarch == "arm" and goarm) else f"{goos}-{goarch}"
+              asset_name = item.get("patch-assetname") or friendly_map.get(lookup_key, {}).get("friendlyName") or lookup_key
+
+              env = os.environ.copy()
+              env["GOOS"] = goos
+              env["GOARCH"] = goarch
+              env["CGO_ENABLED"] = "0"
+              for k in ["GOARM", "GOAMD64", "GOARM64", "GOMIPS", "CC"]:
+                  env.pop(k, None)
+
+              if goarch == "arm" and goarm:
+                  env["GOARM"] = goarm
+
+              # 原厂微架构优化
+              if goarch == "amd64" and goos in ("windows", "darwin"):
+                  env["GOAMD64"] = "v2"
+              elif goarch == "arm64" and goos == "windows":
+                  env["GOARM64"] = "v8.2"
+              elif goarch == "arm64" and goos == "darwin":
+                  env["GOARM64"] = "v8.4"
+
+              if goos == "android":
+                  env["CGO_ENABLED"] = "1"
+                  bin_dir = os.path.join(ndk_home, "toolchains/llvm/prebuilt/linux-x86_64/bin")
+                  base_prefix = "x86_64-linux-android" if goarch == "amd64" else "aarch64-linux-android"
+                  cc = os.path.join(bin_dir, f"{base_prefix}24-clang")
+                  if not os.path.isfile(cc) and os.path.isdir(bin_dir):
+                      cands = sorted([f for f in os.listdir(bin_dir) if f.startswith(base_prefix) and f.endswith("-clang") and not f.endswith("++")])
+                      if cands:
+                          cc = os.path.join(bin_dir, cands[-1])
+                  env["CC"] = cc
+
+              if os.path.isdir("build_assets"):
+                  shutil.rmtree("build_assets")
+              os.makedirs("build_assets", exist_ok=True)
+
+              print(f"⚙️ [{idx}/{len(items)}] 编译 Xray-{asset_name} ({lookup_key})...")
+              if goos == "windows":
+                  subprocess.run([
+                      "go", "build", "-o", "build_assets/xray.exe", "-trimpath", "-buildvcs=false",
+                      "-gcflags=all=-l=4",
+                      f"-ldflags=-X github.com/xtls/xray-core/core.build={commid} -s -w -buildid=",
+                      "./main"
+                  ], env=env, check=True)
+                  if os.path.isdir(".github/build/windows"):
+                      for f in os.listdir(".github/build/windows"):
+                          src = os.path.join(".github/build/windows", f)
+                          if os.path.isfile(src):
+                              shutil.copy2(src, os.path.join("build_assets", f))
+              elif goos == "android":
+                  subprocess.run([
+                      "go", "build", "-o", "build_assets/xray", "-trimpath", "-buildvcs=false",
+                      "-gcflags=all=-l=4",
+                      f"-ldflags=-X github.com/xtls/xray-core/core.build={commid} -s -w -buildid= -checklinkname=0 -extldflags=-Wl,--pack-dyn-relocs=android",
+                      "./main"
+                  ], env=env, check=True)
+              elif goarch in ("mips", "mipsle"):
+                  subprocess.run([
+                      "go", "build", "-o", "build_assets/xray", "-trimpath", "-buildvcs=false",
+                      f"-ldflags=-X github.com/xtls/xray-core/core.build={commid} -s -w -buildid=",
+                      "./main"
+                  ], env=env, check=True)
+                  env_sf = env.copy()
+                  env_sf["GOMIPS"] = "softfloat"
+                  subprocess.run([
+                      "go", "build", "-o", "build_assets/xray_softfloat", "-trimpath", "-buildvcs=false",
+                      f"-ldflags=-X github.com/xtls/xray-core/core.build={commid} -s -w -buildid=",
+                      "./main"
+                  ], env=env_sf, check=True)
+              else:
+                  subprocess.run([
+                      "go", "build", "-o", "build_assets/xray", "-trimpath", "-buildvcs=false",
+                      "-gcflags=all=-l=4",
+                      f"-ldflags=-X github.com/xtls/xray-core/core.build={commid} -s -w -buildid=",
+                      "./main"
+                  ], env=env, check=True)
+
+              for doc in ["README.md", "LICENSE"]:
+                  if os.path.isfile(doc):
+                      shutil.copy2(doc, os.path.join("build_assets", doc))
+
+              zip_out = os.path.abspath(os.path.join("xray_dist", f"Xray-{asset_name}.zip"))
+              subprocess.run(["zip", "-9q", "-r", zip_out, "."], cwd="build_assets", check=True)
+              shutil.rmtree("build_assets")
+
+          print(f"✅ [Xray-{plat}] 全部构建完成，共生成 {len(os.listdir('xray_dist'))} 个官方命名 zip！")
+          PYEOF
+            exit 0
+          fi
+
           # 通用动态引擎项目清理签名变量，防止干扰 Gradle Base64 解析
           unset LOCAL_PROPERTIES KEYSTORE_PASS ALIAS_NAME ALIAS_PASS SIGNING_STORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD KEYSTORE KEY_ALIAS STORE_PASSWORD KEY_PASSWORD
 
@@ -1089,6 +1705,44 @@ jobs:
                           size_mb = os.path.getsize(full_p) / (1024 * 1024)
                           shutil.copy2(full_p, os.path.join(target_dir, f))
                           print(f"-> 🎯 [v2rayN] 提取成功: {f} ({size_mb:.1f} MB)")
+              raise SystemExit(0)
+
+          # sing-box 精准提取 ./singbox_dist 目录产物（含 CLI + SFW/SFL/SFA）
+          if app_type == "sing-box":
+              src_dir = "singbox_dist"
+              valid_exts = (".tar.gz", ".zip", ".apk", ".exe", ".deb", ".rpm", ".zst")
+              if os.path.isdir(src_dir):
+                  for f in os.listdir(src_dir):
+                      if f.lower().endswith(valid_exts):
+                          full_p = os.path.join(src_dir, f)
+                          size_mb = os.path.getsize(full_p) / (1024 * 1024)
+                          shutil.copy2(full_p, os.path.join(target_dir, f))
+                          print(f"-> 🎯 [sing-box] 提取成功: {f} ({size_mb:.1f} MB)")
+              raise SystemExit(0)
+
+          # mihomo 精准提取 ./mihomo_dist 目录全量产物
+          if app_type == "mihomo":
+              src_dir = "mihomo_dist"
+              valid_exts = (".gz", ".zip", ".deb", ".rpm", ".zst")
+              if os.path.isdir(src_dir):
+                  for f in sorted(os.listdir(src_dir)):
+                      if f.lower().endswith(valid_exts):
+                          full_p = os.path.join(src_dir, f)
+                          size_mb = os.path.getsize(full_p) / (1024 * 1024)
+                          shutil.copy2(full_p, os.path.join(target_dir, f))
+                          print(f"-> 🎯 [mihomo] 提取成功: {f} ({size_mb:.1f} MB)")
+              raise SystemExit(0)
+
+          # Xray 精准提取 ./xray_dist 目录全量产物
+          if app_type == "xray":
+              src_dir = "xray_dist"
+              if os.path.isdir(src_dir):
+                  for f in sorted(os.listdir(src_dir)):
+                      if f.lower().endswith(".zip"):
+                          full_p = os.path.join(src_dir, f)
+                          size_mb = os.path.getsize(full_p) / (1024 * 1024)
+                          shutil.copy2(full_p, os.path.join(target_dir, f))
+                          print(f"-> 🎯 [Xray] 提取成功: {f} ({size_mb:.1f} MB)")
               raise SystemExit(0)
 
           platform_ext_map = {
