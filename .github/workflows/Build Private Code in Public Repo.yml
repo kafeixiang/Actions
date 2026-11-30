@@ -804,11 +804,12 @@ jobs:
             chmod +x "$RUNNER_TEMP/dynamic_run.sh"
           fi
 
-      # 11. 执行构建
+      # 11. 执行构建（全程使用原生 Shell 环境变量，彻底规避 21000 字符表达式上限）
       - name: Execute Dynamic Build Process
         shell: bash
         env:
           BUILD_PLUGIN: none
+          PAT_TOKEN: ${{ secrets.PAT_TOKEN }}
           LOCAL_PROPERTIES: ${{ secrets.LOCAL_PROPERTIES }}
           KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
           ALIAS_NAME: ${{ secrets.ALIAS_NAME }}
@@ -822,10 +823,10 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           FLCLASH_NDK_PATH: ${{ steps.flclash_ndk.outputs.ndk-path }}
         run: |
-          echo "🚀 开始执行平台编译: ${{ env.PROJECT_NAME }} (专线: ${{ env.APP_TYPE }}) | ${{ matrix.platform }} [架构: ${{ matrix.arch }} | Runner Host: $RUNNER_OS]"
+          echo "🚀 开始执行平台编译: $PROJECT_NAME (专线: $APP_TYPE) | $TARGET_PLATFORM [架构: $TARGET_ARCH_ENV | Runner Host: $RUNNER_OS]"
 
           # === 专线 1: NekoBoxForAndroid / NekoBox ===
-          if [ "${{ env.APP_TYPE }}" = "NekoBoxForAndroid" ]; then
+          if [ "$APP_TYPE" = "NekoBoxForAndroid" ]; then
             chmod +x run gradlew
             find buildScript libcore -name "*.sh" -exec chmod +x {} + 2>/dev/null || true
 
@@ -837,7 +838,7 @@ jobs:
             ./run init action gradle
 
             echo "🚀 [3/3] 编译 NekoBoxForAndroid OSS APK..."
-            if [ "${{ env.BUILD_MODE }}" = "debug" ]; then
+            if [ "$BUILD_MODE" = "debug" ]; then
               ./gradlew app:assembleOssDebug --stacktrace
             else
               ./gradlew app:assembleOssRelease --stacktrace || ./gradlew app:assembleOssDebug --stacktrace
@@ -846,10 +847,10 @@ jobs:
           fi
 
           # === 专线 2: husi / husi2 原厂全平台原生构建 ===
-          if [ "${{ env.APP_TYPE }}" = "husi" ]; then
+          if [ "$APP_TYPE" = "husi" ]; then
             set -eo pipefail
-            PLAT="${{ matrix.platform }}"
-            ARCH="${{ matrix.arch }}"
+            PLAT="$TARGET_PLATFORM"
+            ARCH="$TARGET_ARCH_ENV"
 
             if [ "$PLAT" = "android" ]; then
               if [ -n "$LOCAL_PROPERTIES" ]; then
@@ -870,7 +871,7 @@ jobs:
               make libcore_android
               (cd libcore && go mod download)
               make aboutlibraries_go aboutlibraries_android
-              [ "${{ env.BUILD_MODE }}" = "debug" ] && make apk_debug || make apk
+              [ "$BUILD_MODE" = "debug" ] && make apk_debug || make apk
               exit 0
             fi
 
@@ -926,14 +927,14 @@ jobs:
           fi
 
           # === 专线 3: Exclave / Exclave2 原厂原生构建 ===
-          if [ "${{ env.APP_TYPE }}" = "Exclave" ]; then
+          if [ "$APP_TYPE" = "Exclave" ]; then
             set -eo pipefail
             chmod +x run gradlew
 
             # 清空 LOCAL_PROPERTIES，避免 Gradle 做 Base64 解码报错；保留另外 3 个签名变量
             unset LOCAL_PROPERTIES KEYSTORE KEY_ALIAS STORE_PASSWORD KEY_PASSWORD
 
-            WF_FILE="${{ env.CHOSEN_WORKFLOW }}"
+            WF_FILE="$CHOSEN_WORKFLOW"
             [ -z "$WF_FILE" ] && WF_FILE=".github/workflows/release.yml"
 
             GOMOBILE_PKG=$(grep -oE 'golang\.org/x/mobile/cmd/gomobile@[^[:space:]"'\'']+' "$WF_FILE" 2>/dev/null | head -n 1 || true)
@@ -947,7 +948,7 @@ jobs:
             ./run lib core
             ./gradlew :app:downloadAssets
 
-            if [ "${{ env.BUILD_MODE }}" = "debug" ]; then
+            if [ "$BUILD_MODE" = "debug" ]; then
               ./gradlew :app:assembleOssDebug
             else
               ./gradlew :app:assembleOssRelease :app:assembleLegacyRelease
@@ -956,7 +957,7 @@ jobs:
           fi
 
           # === 专线 4: v2rayNG / v2rayNG2 原厂原生构建 ===
-          if [ "${{ env.APP_TYPE }}" = "v2rayNG" ]; then
+          if [ "$APP_TYPE" = "v2rayNG" ]; then
             set -eo pipefail
             unset LOCAL_PROPERTIES KEYSTORE_PASS ALIAS_NAME ALIAS_PASS SIGNING_STORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD KEYSTORE KEY_ALIAS STORE_PASSWORD KEY_PASSWORD
 
@@ -968,7 +969,7 @@ jobs:
             CURRENT_TAG=$(git -C AndroidLibXrayLite describe --tags --abbrev=0)
             echo "⚙️ 下载 libv2ray.aar (Tag: $CURRENT_TAG)..."
             mkdir -p V2rayNG/app/libs
-            GH_TOKEN="${{ secrets.PAT_TOKEN }}" gh release download "$CURRENT_TAG" \
+            GH_TOKEN="$PAT_TOKEN" gh release download "$CURRENT_TAG" \
               --repo 2dust/AndroidLibXrayLite \
               --pattern "libv2ray.aar" \
               --dir V2rayNG/app/libs --clobber
@@ -977,7 +978,7 @@ jobs:
             cd V2rayNG
             echo "sdk.dir=${ANDROID_HOME}" > local.properties
             chmod +x gradlew
-            if [ "${{ env.BUILD_MODE }}" = "debug" ]; then
+            if [ "$BUILD_MODE" = "debug" ]; then
               ./gradlew assembleDebug
             else
               ./gradlew licenseFdroidReleaseReport || true
@@ -987,7 +988,7 @@ jobs:
           fi
 
           # === 专线 5: ClashMetaForAndroid / ClashMetaForAndroid2 原厂原生构建 ===
-          if [ "${{ env.APP_TYPE }}" = "ClashMetaForAndroid" ]; then
+          if [ "$APP_TYPE" = "ClashMetaForAndroid" ]; then
             set -eo pipefail
 
             # 1. 给 Go 源码打原厂补丁
@@ -1019,7 +1020,7 @@ jobs:
 
             # 4. 编译 APK
             chmod +x gradlew
-            if [ "${{ env.BUILD_MODE }}" = "debug" ]; then
+            if [ "$BUILD_MODE" = "debug" ]; then
               ./gradlew --no-daemon app:assembleMetaDebug
             else
               ./gradlew --no-daemon app:assembleMetaRelease
@@ -1028,10 +1029,10 @@ jobs:
           fi
 
           # === 专线 6: FlClash / FlClash2 原厂全平台原生构建 ===
-          if [ "${{ env.APP_TYPE }}" = "FlClash" ]; then
+          if [ "$APP_TYPE" = "FlClash" ]; then
             set -eo pipefail
-            PLAT="${{ matrix.platform }}"
-            ARCH="${{ matrix.arch }}"
+            PLAT="$TARGET_PLATFORM"
+            ARCH="$TARGET_ARCH_ENV"
 
             # 1. Android 静默签名配置
             if [ "$PLAT" = "android" ]; then
@@ -1063,7 +1064,7 @@ jobs:
             # 3. 拉取内置 CA 证书（优先使用原厂工作流指定的 CA_BUNDLE，找不到则拉取最新 cacert.pem）
             CA_DEST="core/Clash.Meta/component/ca/ca-certificates.crt"
             if [ -d "$(dirname "$CA_DEST")" ]; then
-              CA_BUNDLE=$(grep -E '^[[:space:]]*CA_BUNDLE:' "${{ env.CHOSEN_WORKFLOW }}" 2>/dev/null | head -n 1 | awk '{print $2}' | tr -d "'\"\r" || true)
+              CA_BUNDLE=$(grep -E '^[[:space:]]*CA_BUNDLE:' "$CHOSEN_WORKFLOW" 2>/dev/null | head -n 1 | awk '{print $2}' | tr -d "'\"\r" || true)
               CA_URL="https://curl.se/ca/${CA_BUNDLE:-cacert.pem}"
               echo "⚙️ 拉取 CA 证书: $CA_URL"
               curl -fsSL --retry 3 -o "$CA_DEST" "$CA_URL"
@@ -1077,12 +1078,12 @@ jobs:
           fi
 
           # === 专线 7: v2rayN / v2rayNX 原厂桌面端原生构建 ===
-          if [ "${{ env.APP_TYPE }}" = "v2rayN" ]; then
+          if [ "$APP_TYPE" = "v2rayN" ]; then
             set -eo pipefail
             unset LOCAL_PROPERTIES KEYSTORE_PASS ALIAS_NAME ALIAS_PASS SIGNING_STORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD KEYSTORE KEY_ALIAS STORE_PASSWORD KEY_PASSWORD
 
-            PLAT="${{ matrix.platform }}"
-            ARCH="${{ matrix.arch }}"
+            PLAT="$TARGET_PLATFORM"
+            ARCH="$TARGET_ARCH_ENV"
             [ "$ARCH" = "amd64" ] && DOTNET_ARCH="x64" || DOTNET_ARCH="$ARCH"
 
             if [ "$PLAT" = "macos" ]; then
@@ -1116,9 +1117,9 @@ jobs:
           fi
 
           # === 专线 8: sing-box 全平台全架构核心 + 无签名桌面端 (SFW/SFL) + Android 客户端 (SFA) ===
-          if [ "${{ env.APP_TYPE }}" = "sing-box" ]; then
+          if [ "$APP_TYPE" = "sing-box" ]; then
             set -eo pipefail
-            PLAT="${{ matrix.platform }}"
+            PLAT="$TARGET_PLATFORM"
             unset KEYSTORE_PASS ALIAS_NAME ALIAS_PASS SIGNING_STORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD KEYSTORE KEY_ALIAS STORE_PASSWORD KEY_PASSWORD
 
             # 1. 动态计算原厂版本号并打临时 Tag
@@ -1251,7 +1252,7 @@ jobs:
                 (
                   cd clients/android
                   chmod +x gradlew
-                  if [ "${{ env.BUILD_MODE }}" = "debug" ]; then
+                  if [ "$BUILD_MODE" = "debug" ]; then
                     ./gradlew --build-cache --parallel :app:assembleOtherDebug
                   else
                     ./gradlew --build-cache --parallel :app:assembleOtherRelease :app:assembleOtherLegacyRelease
@@ -1264,11 +1265,11 @@ jobs:
           fi
 
           # === 专线 9: mihomo 动态展开原厂全量矩阵构建 (130+ 官方全产物) ===
-          if [ "${{ env.APP_TYPE }}" = "mihomo" ]; then
+          if [ "$APP_TYPE" = "mihomo" ]; then
             set -eo pipefail
             unset LOCAL_PROPERTIES KEYSTORE_PASS ALIAS_NAME ALIAS_PASS SIGNING_STORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD KEYSTORE KEY_ALIAS STORE_PASSWORD KEY_PASSWORD
 
-            PLAT="${{ matrix.platform }}"
+            PLAT="$TARGET_PLATFORM"
             # 1. 更新内置 CA 证书
             sudo apt-get update && sudo apt-get install -y ca-certificates
             sudo update-ca-certificates
@@ -1283,7 +1284,7 @@ jobs:
             python3 -m pip install --quiet pyyaml --break-system-packages 2>/dev/null || python3 -m pip install --quiet pyyaml 2>/dev/null || true
 
             # 3. 动态解析原厂 build.yml 中的 strategy.matrix.jobs 并全量编译打包
-            TARGET_PLATFORM="$PLAT" TARGET_BRANCH="${{ env.TARGET_BRANCH }}" GH_TOKEN="${{ secrets.PAT_TOKEN }}" python3 << 'PYEOF'
+            TARGET_PLATFORM="$PLAT" TARGET_BRANCH="$TARGET_BRANCH" GH_TOKEN="$PAT_TOKEN" python3 << 'PYEOF'
           import os, sys, yaml, subprocess, shutil, json, urllib.request, re
 
           plat = os.environ["TARGET_PLATFORM"].lower()
@@ -1457,11 +1458,11 @@ jobs:
           fi
 
           # === 专线 10: Xray 动态展开原厂全量矩阵构建 (全平台全架构官方命名 zip) ===
-          if [ "${{ env.APP_TYPE }}" = "Xray" ]; then
+          if [ "$APP_TYPE" = "Xray" ]; then
             set -eo pipefail
             unset LOCAL_PROPERTIES KEYSTORE_PASS ALIAS_NAME ALIAS_PASS SIGNING_STORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD KEYSTORE KEY_ALIAS STORE_PASSWORD KEY_PASSWORD
 
-            PLAT="${{ matrix.platform }}"
+            PLAT="$TARGET_PLATFORM"
             go mod download
             python3 -m pip install --quiet pyyaml --break-system-packages 2>/dev/null || python3 -m pip install --quiet pyyaml 2>/dev/null || true
 
