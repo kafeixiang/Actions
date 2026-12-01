@@ -1116,11 +1116,29 @@ jobs:
             exit 0
           fi
 
-          # === 专线 8: sing-box 全平台全架构核心 + 无签名桌面端 (SFW/SFL) + Android 客户端 (SFA) ===
+          # === 专线 8: sing-box 官方全量架构核心 + 系统包 + 桌面端 (SFW/SFL) + Android 客户端 (SFA) ===
           if [ "$APP_TYPE" = "sing-box" ]; then
             set -eo pipefail
             PLAT="$TARGET_PLATFORM"
-            unset KEYSTORE_PASS ALIAS_NAME ALIAS_PASS SIGNING_STORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD KEYSTORE KEY_ALIAS STORE_PASSWORD KEY_PASSWORD
+
+            # 清理原厂自带的 release.keystore，改用 FlClash 签名 Secrets 为 SFA (Android) 签名
+            if [ "$PLAT" = "android" ] && [ -d "clients/android" ]; then
+              rm -f clients/android/release.keystore clients/android/app/release.keystore
+              if [ -n "$KEYSTORE" ]; then
+                printf '%s' "$KEYSTORE" | base64 --decode > clients/android/release.keystore
+                cp clients/android/release.keystore clients/android/app/release.keystore
+                {
+                  echo "sdk.dir=${ANDROID_HOME}"
+                  echo "KEYSTORE_PASS=${STORE_PASSWORD}"
+                  echo "ALIAS_NAME=${KEY_ALIAS}"
+                  echo "ALIAS_PASS=${KEY_PASSWORD}"
+                } > clients/android/local.properties
+                echo "✅ 已移除原厂 keystore 并写入 FlClash 签名配置"
+              fi
+            fi
+
+            # 写完后立刻清空所有签名环境变量，防止 Gradle 对 husi 的 LOCAL_PROPERTIES 做 Base64 解码报错
+            unset LOCAL_PROPERTIES KEYSTORE_PASS ALIAS_NAME ALIAS_PASS SIGNING_STORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD KEYSTORE KEY_ALIAS STORE_PASSWORD KEY_PASSWORD
 
             # 1. 动态计算原厂版本号并打临时 Tag
             TEMP_ENV=$(mktemp)
@@ -1139,20 +1157,20 @@ jobs:
 
             pack_cli() {
               local os_name="$1"
-              local arch_name="$2"
+              local arch_label="$2"
               local bin_path="$3"
-              local dir_name="sing-box-${VERSION}-${os_name}-${arch_name}"
+              local dir_name="sing-box-${VERSION}-${os_name}-${arch_label}"
               mkdir -p "singbox_dist/${dir_name}"
               [ -f LICENSE ] && cp LICENSE "singbox_dist/${dir_name}/"
               if [ "$os_name" = "windows" ]; then
-                mv "$bin_path" "singbox_dist/${dir_name}/sing-box.exe"
+                cp "$bin_path" "singbox_dist/${dir_name}/sing-box.exe"
                 if command -v zip >/dev/null 2>&1; then
                   (cd singbox_dist && zip -rq "${dir_name}.zip" "${dir_name}")
                 else
                   (python3 -c "import shutil; shutil.make_archive('singbox_dist/${dir_name}', 'zip', 'singbox_dist', '${dir_name}')" 2>/dev/null || python -c "import shutil; shutil.make_archive('singbox_dist/${dir_name}', 'zip', 'singbox_dist', '${dir_name}')")
                 fi
               else
-                mv "$bin_path" "singbox_dist/${dir_name}/sing-box"
+                cp "$bin_path" "singbox_dist/${dir_name}/sing-box"
                 (cd singbox_dist && tar -czf "${dir_name}.tar.gz" "${dir_name}")
               fi
               rm -rf "singbox_dist/${dir_name}"
@@ -1160,13 +1178,49 @@ jobs:
             }
 
             if [ "$PLAT" = "linux" ]; then
-              # Part A: Linux CLI (amd64, arm64)
-              for ARCH in amd64 arm64; do
-                echo "⚙️ 编译 sing-box linux/${ARCH}..."
-                CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -v -trimpath -o sing-box -tags "$TAGS_OTHERS" \
+              # 安装 nfpm 用于生成全架构 .deb / .rpm / .pkg.tar.zst 系统包
+              go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest
+              export PATH="$HOME/go/bin:$PATH"
+
+              # Part A: Linux 全架构 CLI (15 种架构) + 系统包 (.deb / .rpm / .pkg.tar.zst)
+              LINUX_TARGETS=(
+                "386:386::i386:i386:i686"
+                "amd64:amd64::amd64:x86_64:x86_64"
+                "amd64v3:amd64:GOAMD64=v3:amd64:x86_64:x86_64"
+                "arm64:arm64::arm64:aarch64:aarch64"
+                "armv5:arm:GOARM=5:armel:armv5hl:arm"
+                "armv6:arm:GOARM=6:armhf:armv6hl:armv6h"
+                "armv7:arm:GOARM=7:armhf:armv7hl:armv7h"
+                "mips:mips:GOMIPS=hardfloat:::"
+                "mipsle:mipsle:GOMIPS=hardfloat:::"
+                "mips64:mips64::::"
+                "mips64le:mips64le::::"
+                "ppc64le:ppc64le::ppc64el:ppc64le:"
+                "riscv64:riscv64::riscv64:riscv64:riscv64"
+                "s390x:s390x::s390x:s390x:"
+                "loong64:loong64::loong64:loongarch64:"
+              )
+
+              NFPM_VER=$(echo "$VERSION" | sed -E 's/^[^0-9]*//')
+              [ -z "$NFPM_VER" ] && NFPM_VER="1.0.0"
+
+              for ENTRY in "${LINUX_TARGETS[@]}"; do
+                IFS=':' read -r LABEL GOARCH EXTRA DEB_A RPM_A PAC_A <<< "$ENTRY"
+                echo "⚙️ 编译 sing-box linux/${LABEL} (GOARCH=${GOARCH} ${EXTRA})..."
+                env CGO_ENABLED=0 GOOS=linux GOARCH="$GOARCH" ${EXTRA:+$EXTRA} \
+                  go build -trimpath -o sing-box -tags "$TAGS_OTHERS" \
                   -ldflags "-X 'github.com/sagernet/sing-box/constant.Version=${VERSION}' ${LDFLAGS_SHARED} -s -w -buildid=" \
                   ./cmd/sing-box
-                pack_cli "linux" "$ARCH" "sing-box"
+                pack_cli "linux" "$LABEL" "sing-box"
+
+                for PKG_PAIR in "deb:${DEB_A}:deb" "rpm:${RPM_A}:rpm" "archlinux:${PAC_A}:pkg.tar.zst"; do
+                  IFS=':' read -r FMT ARCH_VAL EXT <<< "$PKG_PAIR"
+                  [ -z "$ARCH_VAL" ] && continue
+                  printf 'name: "sing-box"\narch: "%s"\nplatform: "linux"\nversion: "%s"\nmaintainer: "sing-box"\ndescription: "The universal proxy platform"\ncontents:\n  - src: ./sing-box\n    dst: /usr/bin/sing-box\n    file_info:\n      mode: 0755\n' \
+                    "$ARCH_VAL" "$NFPM_VER" > /tmp/nfpm.yaml
+                  nfpm package -f /tmp/nfpm.yaml -p "$FMT" -t "singbox_dist/sing-box_${VERSION}_linux_${LABEL}.${EXT}" >/dev/null 2>&1 || true
+                done
+                rm -f sing-box
               done
 
               # Part B: 无签名版 Linux 桌面客户端 (SFL x64)
@@ -1186,7 +1240,9 @@ jobs:
                   (cd ~/cronet-go && go run ./cmd/build-naive --target=linux/amd64 download-toolchain)
                   CRONET_ENV=$(mktemp)
                   (cd ~/cronet-go && go run ./cmd/build-naive --target=linux/amd64 env > "$CRONET_ENV")
-                  set -a; source "$CRONET_ENV"; set +a
+                  while IFS='=' read -r k v; do
+                    [ -n "$k" ] && export "$k=$v"
+                  done < "$CRONET_ENV"
                 fi
 
                 sudo apt-get update && sudo apt-get install -y libarchive-tools rpm zstd
@@ -1196,19 +1252,35 @@ jobs:
               fi
 
             elif [ "$PLAT" = "windows" ]; then
-              # Part A: Windows CLI (amd64, arm64)
-              for ARCH in amd64 arm64; do
-                echo "⚙️ 编译 sing-box windows/${ARCH}..."
-                CGO_ENABLED=0 GOOS=windows GOARCH="$ARCH" go build -v -trimpath -o sing-box.exe -tags "$TAGS_OTHERS" \
+              # Part A: Windows 全架构 CLI (386, amd64, amd64v3, arm64)
+              for ENTRY in "386:386:" "amd64:amd64:" "amd64v3:amd64:GOAMD64=v3" "arm64:arm64:"; do
+                IFS=':' read -r LABEL GOARCH EXTRA <<< "$ENTRY"
+                echo "⚙️ 编译 sing-box windows/${LABEL}..."
+                env CGO_ENABLED=0 GOOS=windows GOARCH="$GOARCH" ${EXTRA:+$EXTRA} \
+                  go build -trimpath -o sing-box.exe -tags "$TAGS_OTHERS" \
                   -ldflags "-X 'github.com/sagernet/sing-box/constant.Version=${VERSION}' ${LDFLAGS_SHARED} -s -w -buildid=" \
                   ./cmd/sing-box
-                pack_cli "windows" "$ARCH" "sing-box.exe"
+                pack_cli "windows" "$LABEL" "sing-box.exe"
+                rm -f sing-box.exe
               done
 
-              # Part B: 无签名版 Windows 桌面客户端 (SFW x64)
+              # Part B: Windows 桌面客户端 (SFW x64，自动生成临时自签名证书)
               if [ -f "clients/desktop/package.json" ]; then
-                echo "⚙️ 检测到 clients/desktop，开始编译无签名版 SFW (x64)..."
+                echo "⚙️ 检测到 clients/desktop，生成临时自签名证书并编译 SFW (x64)..."
                 go run -v ./cmd/internal/update_desktop_version --ci --nightly || true
+
+                CERT_DIR="$RUNNER_TEMP/sfw_cert"
+                mkdir -p "$CERT_DIR"
+                openssl req -x509 -newkey rsa:2048 -keyout "$CERT_DIR/key.pem" -out "$CERT_DIR/cert.pem" \
+                  -days 365 -nodes -subj "/CN=sing-box-local-build"
+                openssl pkcs12 -export -out "$CERT_DIR/sfw-temp.p12" \
+                  -inkey "$CERT_DIR/key.pem" -in "$CERT_DIR/cert.pem" -passout pass:temp1234
+
+                CERT_WIN_PATH=$(cygpath -w "$CERT_DIR/sfw-temp.p12" 2>/dev/null || echo "$CERT_DIR/sfw-temp.p12")
+                CERT_WIN_JSON=$(printf '%s' "$CERT_WIN_PATH" | sed 's/\\/\\\\/g')
+                printf '{\n  "certificateFile": "%s",\n  "certificatePassword": "temp1234"\n}\n' \
+                  "$CERT_WIN_JSON" > clients/desktop/signing.local.json
+
                 pnpm -C clients/desktop install
                 pnpm -C clients/desktop package:win -- x64
                 cp clients/desktop/release/SFW-*.exe singbox_dist/ 2>/dev/null || true
@@ -1221,6 +1293,7 @@ jobs:
                   -ldflags "-X 'github.com/sagernet/sing-box/constant.Version=${VERSION}' ${LDFLAGS_SHARED} -s -w -buildid=" \
                   ./cmd/sing-box
                 pack_cli "darwin" "$ARCH" "sing-box"
+                rm -f sing-box
               done
 
             elif [ "$PLAT" = "android" ]; then
@@ -1238,9 +1311,10 @@ jobs:
                   -ldflags "-X 'github.com/sagernet/sing-box/constant.Version=${VERSION}' ${LDFLAGS_SHARED} -s -w -buildid=" \
                   ./cmd/sing-box
                 pack_cli "android" "$ARCH" "sing-box"
+                rm -f sing-box
               done
 
-              # Part B: Android 客户端 (SFA APK)
+              # Part B: Android 客户端 (SFA APK，使用 FlClash 签名)
               if [ -d "clients/android" ] && [ -f "clients/android/gradlew" ]; then
                 echo "⚙️ 检测到 clients/android，开始编译 libbox.aar 与 SFA APK..."
                 make lib_install
@@ -1708,12 +1782,12 @@ jobs:
                           print(f"-> 🎯 [v2rayN] 提取成功: {f} ({size_mb:.1f} MB)")
               raise SystemExit(0)
 
-          # sing-box 精准提取 ./singbox_dist 目录产物（含 CLI + SFW/SFL/SFA）
+          # sing-box 精准提取 ./singbox_dist 目录产物（含全架构 CLI + 系统包 + SFW/SFL/SFA）
           if app_type == "sing-box":
               src_dir = "singbox_dist"
               valid_exts = (".tar.gz", ".zip", ".apk", ".exe", ".deb", ".rpm", ".zst")
               if os.path.isdir(src_dir):
-                  for f in os.listdir(src_dir):
+                  for f in sorted(os.listdir(src_dir)):
                       if f.lower().endswith(valid_exts):
                           full_p = os.path.join(src_dir, f)
                           size_mb = os.path.getsize(full_p) / (1024 * 1024)
@@ -1777,7 +1851,7 @@ jobs:
               shutil.copy2(full_p, dest_path)
               print(f"-> 🎯 提取成功: {file_name}")
 
-      # 13. Artifacts 按文件独立归档（保留 7 天，通过官方 github-script 插件获取上传令牌）
+      # 13. Artifacts 智能归档（<=15 个逐个独立上传，>15 个自动合包防限流，保留 7 天）
       - name: Prepare Artifact Uploader
         if: always()
         shell: bash
@@ -1815,14 +1889,22 @@ jobs:
             const { DefaultArtifactClient } = await import(pathToFileURL(path.join(pkgDir, entry)).href);
 
             const client = new DefaultArtifactClient();
-            for (const file of files) {
-              const filePath = path.join(distDir, file);
-              const safeName = file.replace(/["<>|*?:\\/]/g, '_');
-              const sizeMB = (fs.statSync(filePath).size / (1024 * 1024)).toFixed(1);
-              console.log(`📦 正在独立上传: ${safeName} (${sizeMB} MB)`);
-              await client.uploadArtifact(safeName, [filePath], distDir, { retentionDays: 7 });
+            if (files.length > 15) {
+              const bundleName = `${process.env.PROJECT_NAME}-${process.env.TARGET_PLATFORM}-${process.env.TARGET_ARCH_ENV}-all`.replace(/["<>|*?:\\/]/g, '_');
+              const allPaths = files.map(f => path.join(distDir, f));
+              console.log(`📦 检测到 ${files.length} 个产物，合并上传为单个 Artifact: ${bundleName}`);
+              await client.uploadArtifact(bundleName, allPaths, distDir, { retentionDays: 7 });
+              console.log(`✅ 合包上传完成！`);
+            } else {
+              for (const file of files) {
+                const filePath = path.join(distDir, file);
+                const safeName = file.replace(/["<>|*?:\\/]/g, '_');
+                const sizeMB = (fs.statSync(filePath).size / (1024 * 1024)).toFixed(1);
+                console.log(`📦 正在独立上传: ${safeName} (${sizeMB} MB)`);
+                await client.uploadArtifact(safeName, [filePath], distDir, { retentionDays: 7 });
+              }
+              console.log(`✅ 全部 ${files.length} 个文件已独立上传完成！`);
             }
-            console.log(`✅ 全部 ${files.length} 个文件已独立上传完成！`);
 
   # 3. 汇总多平台产物，统一发布至单个 Release 页面
   publish_release:
