@@ -1271,7 +1271,7 @@ jobs:
 
                 CERT_DIR="$RUNNER_TEMP/sfw_cert"
                 mkdir -p "$CERT_DIR"
-                openssl req -x509 -newkey rsa:2048 -keyout "$CERT_DIR/key.pem" -out "$CERT_DIR/cert.pem" \
+                MSYS_NO_PATHCONV=1 openssl req -x509 -newkey rsa:2048 -keyout "$CERT_DIR/key.pem" -out "$CERT_DIR/cert.pem" \
                   -days 365 -nodes -subj "/CN=sing-box-local-build"
                 openssl pkcs12 -export -out "$CERT_DIR/sfw-temp.p12" \
                   -inkey "$CERT_DIR/key.pem" -in "$CERT_DIR/cert.pem" -passout pass:temp1234
@@ -1314,7 +1314,7 @@ jobs:
                 rm -f sing-box
               done
 
-              # Part B: Android 客户端 (SFA APK，使用 FlClash 签名)
+              # Part B: Android 客户端 (SFA APK，使用 FlClash 签名 + Google Maven 镜像防 429)
               if [ -d "clients/android" ] && [ -f "clients/android/gradlew" ]; then
                 echo "⚙️ 检测到 clients/android，开始编译 libbox.aar 与 SFA APK..."
                 make lib_install
@@ -1322,6 +1322,22 @@ jobs:
                 mkdir -p clients/android/app/libs
                 cp libbox.aar libbox-legacy.aar clients/android/app/libs/ 2>/dev/null || cp libbox*.aar clients/android/app/libs/
                 go run -v ./cmd/internal/update_android_version --ci --nightly || true
+
+                # 切换 Maven Central 至 Google GCS 镜像，彻底避免 GitHub Actions 触发 429 限流
+                mkdir -p "$HOME/.gradle/init.d"
+                printf '%s\n' \
+                  'gradle.settingsEvaluated { settings ->' \
+                  '    [settings.dependencyResolutionManagement.repositories, settings.pluginManagement.repositories].each { repos ->' \
+                  '        repos.all { repo ->' \
+                  '            if (repo instanceof MavenArtifactRepository) {' \
+                  '                def url = repo.url.toString()' \
+                  "                if (url.startsWith('https://repo.maven.apache.org/maven2') || url.startsWith('https://repo1.maven.org/maven2')) {" \
+                  "                    repo.url = uri('https://maven-central.storage-download.googleapis.com/maven2')" \
+                  '                }' \
+                  '            }' \
+                  '        }' \
+                  '    }' \
+                  '}' > "$HOME/.gradle/init.d/maven-mirror.gradle"
 
                 (
                   cd clients/android
