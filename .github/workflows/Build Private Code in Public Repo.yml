@@ -1123,9 +1123,6 @@ jobs:
 
             # 清理原厂自带的 release.keystore，改用 FlClash 签名 Secrets 为 SFA (Android) 签名
             if [ "$PLAT" = "android" ] && [ -d "clients/android" ]; then
-              # 尝试将 clients/android 子模块同步到同分支最新提交，避免开发分支 libbox 接口滞后
-              git -C clients/android fetch origin "$TARGET_BRANCH" 2>/dev/null && git -C clients/android checkout -f FETCH_HEAD || true
-
               rm -f clients/android/release.keystore clients/android/app/release.keystore
               if [ -n "$KEYSTORE" ]; then
                 printf '%s' "$KEYSTORE" | base64 --decode > clients/android/release.keystore
@@ -1281,7 +1278,7 @@ jobs:
 
                 CERT_WIN_PATH=$(cygpath -w "$CERT_DIR/sfw-temp.p12" 2>/dev/null || echo "$CERT_DIR/sfw-temp.p12")
                 CERT_WIN_JSON=$(printf '%s' "$CERT_WIN_PATH" | sed 's/\\/\\\\/g')
-                printf '{\n  "certificateFile": "%s",\n  "certificatePassword": "temp1234"\n}\n' \
+                printf '{\n  "windows": {\n    "certificateFile": "%s",\n    "certificatePassword": "temp1234"\n  }\n}\n' \
                   "$CERT_WIN_JSON" > clients/desktop/signing.local.json
 
                 pnpm -C clients/desktop install
@@ -1317,7 +1314,7 @@ jobs:
                 rm -f sing-box
               done
 
-              # Part B: Android 客户端 (SFA APK，使用 FlClash 签名 + Google Maven 镜像防 429 + 容错)
+              # Part B: Android 客户端 (SFA APK，使用 FlClash 签名 + Google Maven 镜像防 429)
               if [ -d "clients/android" ] && [ -f "clients/android/gradlew" ]; then
                 echo "⚙️ 检测到 clients/android，开始编译 libbox.aar 与 SFA APK..."
                 make lib_install
@@ -1350,8 +1347,8 @@ jobs:
                   else
                     ./gradlew --build-cache --parallel :app:assembleOtherRelease :app:assembleOtherLegacyRelease
                   fi
-                ) || echo "⚠️ SFA APK 编译失败（可能是上游子模块接口未同步），保留 Android CLI 产物继续归档"
-                find clients/android/app/build/outputs/apk -name "*.apk" -exec cp {} singbox_dist/ \; 2>/dev/null || true
+                )
+                find clients/android/app/build/outputs/apk -name "*.apk" -exec cp {} singbox_dist/ \;
               fi
             fi
             exit 0
