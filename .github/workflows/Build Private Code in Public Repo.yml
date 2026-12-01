@@ -1314,7 +1314,7 @@ jobs:
                 rm -f sing-box
               done
 
-              # Part B: Android 客户端 (SFA APK，使用 FlClash 签名 + Google Maven 镜像防 429)
+              # Part B: Android 客户端 (SFA APK，使用 FlClash 签名 + Google Maven 镜像防 429 + 自动兼容补丁)
               if [ -d "clients/android" ] && [ -f "clients/android/gradlew" ]; then
                 echo "⚙️ 检测到 clients/android，开始编译 libbox.aar 与 SFA APK..."
                 make lib_install
@@ -1322,6 +1322,45 @@ jobs:
                 mkdir -p clients/android/app/libs
                 cp libbox.aar libbox-legacy.aar clients/android/app/libs/ 2>/dev/null || cp libbox*.aar clients/android/app/libs/
                 go run -v ./cmd/internal/update_android_version --ci --nightly || true
+
+                # 自动检测：若 libbox 新增了 UsePlatformAutoRedirect 但 SFA 尚未适配，则自动注入默认实现
+                if grep -rq "UsePlatformAutoRedirect" experimental/libbox/ 2>/dev/null && \
+                   ! grep -rq "usePlatformAutoRedirect" clients/android/app/src/main/java/io/nekohasekai/sfa/bg/ 2>/dev/null; then
+                  echo "🔧 检测到 libbox 新增 AutoRedirect 接口，自动为 SFA 注入兼容实现..."
+                  python3 << 'PYEOF'
+          import os
+
+          stub = """
+              override fun usePlatformAutoRedirect(): Boolean = false
+
+              override fun createAutoRedirect(
+                  options: ByteArray?,
+                  handler: io.nekohasekai.libbox.AutoRedirectHandler?
+              ): io.nekohasekai.libbox.AutoRedirectSession {
+                  error("not supported")
+              }
+          """
+
+          bg_dir = "clients/android/app/src/main/java/io/nekohasekai/sfa/bg"
+          wrapper = os.path.join(bg_dir, "PlatformInterfaceWrapper.kt")
+          targets = [wrapper] if os.path.isfile(wrapper) else [
+              os.path.join(bg_dir, "ProxyService.kt"),
+              os.path.join(bg_dir, "VPNService.kt"),
+          ]
+
+          for path in targets:
+              if not os.path.isfile(path):
+                  continue
+              with open(path, "r", encoding="utf-8") as f:
+                  content = f.read()
+              idx = content.rfind("}")
+              if idx != -1:
+                  content = content[:idx] + stub + content[idx:]
+                  with open(path, "w", encoding="utf-8") as f:
+                      f.write(content)
+                  print(f"✅ 已修补: {path}")
+          PYEOF
+                fi
 
                 # 切换 Maven Central 至 Google GCS 镜像，彻底避免 GitHub Actions 触发 429 限流
                 mkdir -p "$HOME/.gradle/init.d"
