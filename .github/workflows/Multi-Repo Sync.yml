@@ -41,7 +41,7 @@ jobs:
           - name: "sing-box"
             fork: "kafeixiang/sing-box"
             upstream: "https://github.com/SagerNet/sing-box.git"
-            mappings: "stable:stable"
+            mappings: "stable:stable testing:dev-next!"
 
           - name: "v2rayNG"
             fork: "kafeixiang/v2rayNG"
@@ -66,7 +66,7 @@ jobs:
           - name: "FlClash"
             fork: "kafeixiang/FlClash"
             upstream: "https://github.com/chen08209/FlClash.git"
-            mappings: "main:main dev:dev! dev:dev-cs dev:dev-core"
+            mappings: "main:main dev:dev! dev:dev-cs"
 
           - name: "Exclave"
             fork: "kafeixiang/Exclave"
@@ -76,7 +76,7 @@ jobs:
           - name: "husi"
             fork: "kafeixiang/husi"
             upstream: "https://github.com/xchacha20-poly1305/husi.git"
-            mappings: "dev:dev! dev:dev-3 dev:dev-zt-16-s2 dev:TB3"
+            mappings: "dev:dev! dev:dev-3"
 
           - name: "husi2"
             fork: "kafeixiang/husi2"
