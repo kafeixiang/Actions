@@ -65,7 +65,7 @@ jobs:
 
           - name: "FlClash"
             fork: "kafeixiang/FlClash"
-            upstream: "https://github.com/chen08209/FlClash.git"
+            upstream: "https://github.com/concord-net/FlClash.git"
             mappings: "main:main dev:dev! dev:dev-cs"
 
           - name: "Exclave"
